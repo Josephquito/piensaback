@@ -78,7 +78,7 @@ export class StreamingAccountsController {
   ) {
     return this.service.findAll(
       req.companyId!,
-      limit ? Number(limit) : 100,
+      limit ? Number(limit) : 1000,
       platformId ? Number(platformId) : undefined, // ← y esto
     );
   }

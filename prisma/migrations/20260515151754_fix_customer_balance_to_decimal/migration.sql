@@ -6,5 +6,5 @@
 */
 -- AlterTable
 ALTER TABLE "customers" 
-ALTER COLUMN "balance" TYPE DECIMAL(12,4) 
-USING "balance"::DECIMAL(12,4);
+ALTER COLUMN "balance" TYPE DECIMAL(12,2) 
+USING "balance"::DECIMAL(12,2);
