@@ -51,12 +51,6 @@ export class SuppliersService {
 
   // ─── Helpers ───────────────────────────────────────────────────────
 
-  private assertNotEmployee(actor: CurrentUserJwt) {
-    if (actor.role === BaseRole.EMPLOYEE) {
-      throw new ForbiddenException('EMPLOYEE no puede gestionar proveedores.');
-    }
-  }
-
   private async findAndAssert(id: number, companyId: number) {
     const supplier = await this.prisma.supplier.findFirst({
       where: { id, companyId },
@@ -87,18 +81,13 @@ export class SuppliersService {
     return supplier;
   }
 
-  async create(
-    dto: CreateSupplierDto,
-    companyId: number,
-    actor: CurrentUserJwt,
-  ) {
-    this.assertNotEmployee(actor);
+  async create(dto: CreateSupplierDto, companyId: number) {
     try {
       const supplier = await this.prisma.supplier.create({
         data: {
           companyId,
           name: dto.name,
-          contact: dto.contact?.replace(/\s+/g, '') ?? dto.contact, // ← normalizar
+          contact: dto.contact?.replace(/\s+/g, '') ?? dto.contact,
           notes: dto.notes,
         },
         select: { ...SUPPLIER_SELECT, id: true },
@@ -115,13 +104,7 @@ export class SuppliersService {
     }
   }
 
-  async update(
-    id: number,
-    dto: UpdateSupplierDto,
-    companyId: number,
-    actor: CurrentUserJwt,
-  ) {
-    this.assertNotEmployee(actor);
+  async update(id: number, dto: UpdateSupplierDto, companyId: number) {
     await this.findAndAssert(id, companyId);
 
     const hasChanges =
@@ -138,7 +121,7 @@ export class SuppliersService {
           ...(dto.name !== undefined ? { name: dto.name } : {}),
           ...(dto.contact !== undefined
             ? { contact: dto.contact.replace(/\s+/g, '') }
-            : {}), // ← normalizar
+            : {}),
           ...(dto.notes !== undefined ? { notes: dto.notes } : {}),
         },
         select: { ...SUPPLIER_SELECT, id: true, googleContactId: true },
@@ -155,13 +138,11 @@ export class SuppliersService {
     }
   }
 
-  async remove(id: number, companyId: number, actor: CurrentUserJwt) {
-    this.assertNotEmployee(actor);
+  async remove(id: number, companyId: number) {
     const supplier = await this.findAndAssert(id, companyId);
     try {
       await this.prisma.supplier.delete({ where: { id } });
 
-      // Sync → Google
       this.syncDeleteToGoogle(supplier.googleContactId, companyId).catch(
         () => null,
       );
@@ -253,13 +234,7 @@ export class SuppliersService {
 
   // ─── Balance ───────────────────────────────────────────────────────
 
-  async adjustBalance(
-    id: number,
-    dto: AdjustBalanceDto,
-    companyId: number,
-    actor: CurrentUserJwt,
-  ) {
-    this.assertNotEmployee(actor);
+  async adjustBalance(id: number, dto: AdjustBalanceDto, companyId: number) {
     const supplier = await this.findAndAssert(id, companyId);
 
     const delta =

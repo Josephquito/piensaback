@@ -39,21 +39,26 @@ export class StreamingSaleRefundService {
       .toFixed(2);
 
     return this.prisma.$transaction(async (tx) => {
-      // ← verificar estado de la cuenta
-      const account = await tx.streamingAccount.findUnique({
-        where: { id: sale.accountId },
-        select: { status: true },
-      });
+      // ← verificar estado de la cuenta (puede ser null si ya se eliminó físicamente)
+      const account = sale.accountId
+        ? await tx.streamingAccount.findUnique({
+            where: { id: sale.accountId },
+            select: { status: true },
+          })
+        : null;
 
       const profileStatus =
         account?.status === 'EXPIRED' || account?.status === 'INACTIVE'
           ? 'BLOCKED'
           : 'AVAILABLE';
 
-      await tx.accountProfile.update({
-        where: { id: sale.profileId },
-        data: { status: profileStatus }, // ← BLOCKED o AVAILABLE según cuenta
-      });
+      // Solo actualizamos el perfil si todavía existe (profileId no es null)
+      if (sale.profileId) {
+        await tx.accountProfile.update({
+          where: { id: sale.profileId },
+          data: { status: profileStatus },
+        });
+      }
 
       const updatedSale = await tx.streamingSale.update({
         where: { id: sale.id },
@@ -78,11 +83,10 @@ export class StreamingSaleRefundService {
   async emptyAll(accountId: number, companyId: number, today: Date) {
     const account = await this.prisma.streamingAccount.findFirst({
       where: { id: accountId, companyId },
-      select: { id: true, platformId: true, status: true }, // ← agrega status
+      select: { id: true, platformId: true, status: true },
     });
     if (!account) throw new BadRequestException('Cuenta no encontrada.');
 
-    // ← determinar estado del perfil según cuenta
     const profileStatus =
       account.status === 'EXPIRED' || account.status === 'INACTIVE'
         ? 'BLOCKED'
@@ -130,10 +134,15 @@ export class StreamingSaleRefundService {
           );
         }
 
-        await tx.accountProfile.update({
-          where: { id: sale.profileId },
-          data: { status: profileStatus }, // ← BLOCKED o AVAILABLE según cuenta
-        });
+        // Este filtro ya viene de accountId: account.id, así que profileId
+        // siempre debería existir aquí (venta viva sobre cuenta viva),
+        // pero protegemos igual por consistencia con el tipo Int? del schema
+        if (sale.profileId) {
+          await tx.accountProfile.update({
+            where: { id: sale.profileId },
+            data: { status: profileStatus },
+          });
+        }
 
         await tx.streamingSale.update({
           where: { id: sale.id },

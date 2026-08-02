@@ -21,7 +21,6 @@ export interface ImportWarning {
   profileNo: number;
   reason: string;
 }
-
 export interface ImportSkip {
   email: string;
   reason: string;
@@ -39,10 +38,9 @@ export class AccountImporterService {
     platformId: number,
     companyId: number,
     customerIndex: CustomerIndex,
-    today: Date = getTodayUTC(), // ← agrega con default
+    today: Date = getTodayUTC(),
   ): Promise<ImportWarning[]> {
     const warnings: ImportWarning[] = [];
-
     if (!group.password) throw new Error('Contraseña vacía.');
     if (!group.purchaseDate || isNaN(group.purchaseDate.getTime()))
       throw new Error('Fecha de compra inválida.');
@@ -58,7 +56,6 @@ export class AccountImporterService {
         ? group.totalCost.div(profilesTotal).div(group.durationDays)
         : new Prisma.Decimal(0);
 
-    // ← status inicial de la cuenta según si ya venció
     const accountExpired = isExpiredFrom(cutoffDate, today);
     const initialAccountStatus = accountExpired
       ? StreamingAccountStatus.EXPIRED
@@ -117,22 +114,17 @@ export class AccountImporterService {
               cutoffDate,
               totalCost: group.totalCost,
               notes: null,
-              status: initialAccountStatus, // ← corregido
+              status: initialAccountStatus,
             },
           });
 
-          const oldProfiles = await tx.accountProfile.findMany({
+          // Reset a AVAILABLE en vez de borrar — conserva el historial
+          // (StreamingSale) protegido por el snapshot. El bloque común
+          // más abajo se encarga de emparejar perfiles existentes por
+          // profileNo y crear los que falten según el CSV.
+          await tx.accountProfile.updateMany({
             where: { accountId: deleted.id },
-            select: { id: true },
-          });
-          const oldProfileIds = oldProfiles.map((p) => p.id);
-          if (oldProfileIds.length > 0) {
-            await tx.streamingSale.deleteMany({
-              where: { profileId: { in: oldProfileIds } },
-            });
-          }
-          await tx.accountProfile.deleteMany({
-            where: { accountId: deleted.id },
+            data: { status: 'AVAILABLE' as const },
           });
 
           accountId = deleted.id;
@@ -145,7 +137,6 @@ export class AccountImporterService {
         } else if (existing) {
           accountId = existing.id;
           isNew = false;
-
           const oldSupplierId = existing.supplierId;
           const oldCost = existing.totalCost;
           const newCost = group.totalCost;
@@ -161,7 +152,7 @@ export class AccountImporterService {
               purchaseDate: group.purchaseDate,
               cutoffDate,
               totalCost: newCost,
-              status: initialAccountStatus, // ← corregido también aquí
+              status: initialAccountStatus,
             },
           });
 
@@ -195,7 +186,7 @@ export class AccountImporterService {
               cutoffDate,
               totalCost: group.totalCost,
               notes: null,
-              status: initialAccountStatus, // ← corregido
+              status: initialAccountStatus,
             },
             select: { id: true },
           });
@@ -285,7 +276,7 @@ export class AccountImporterService {
     platformId: number,
     email: string,
     customerIndex: CustomerIndex,
-    today: Date, // ← agrega
+    today: Date,
   ): Promise<ImportWarning[]> {
     const warnings: ImportWarning[] = [];
 
@@ -342,7 +333,7 @@ export class AccountImporterService {
       }
 
       const saleCutoffDate = addDays(p.saleDate, p.saleDurationDays);
-      const saleExpired = isExpiredFrom(saleCutoffDate, today); // ← chequeo
+      const saleExpired = isExpiredFrom(saleCutoffDate, today);
       const initialSaleStatus = saleExpired
         ? SaleStatus.EXPIRED
         : SaleStatus.ACTIVE;
@@ -362,7 +353,6 @@ export class AccountImporterService {
             customerId: true,
           },
         });
-
         if (!activeSale) continue;
 
         const changed =
@@ -380,7 +370,7 @@ export class AccountImporterService {
               daysAssigned: p.saleDurationDays,
               cutoffDate: saleCutoffDate,
               customerId,
-              status: initialSaleStatus, // ← actualiza status también al editar
+              status: initialSaleStatus,
             },
           });
           await tx.customer.update({
@@ -416,6 +406,8 @@ export class AccountImporterService {
           platformId,
           accountId,
           profileId: profile.id,
+          accountEmailSnapshot: email,
+          profileNoSnapshot: p.profileNo,
           customerId,
           salePrice: p.salePrice,
           saleDate: p.saleDate,
@@ -424,7 +416,7 @@ export class AccountImporterService {
           costAtSale,
           dailyCost: saleDailyCost,
           notes: null,
-          status: initialSaleStatus, // ← corregido
+          status: initialSaleStatus,
           renewalStatus: RenewalMessageStatus.NOT_APPLICABLE,
         },
         select: { id: true },

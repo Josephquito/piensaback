@@ -12,7 +12,6 @@ export class StreamingSaleSchedulerService {
   @Cron('0 5 * * *') // 05:00 UTC = 00:00 Ecuador (UTC-5)
   async runDailyTasks() {
     await this.markExpiredSales();
-    await this.releaseOrphanProfiles();
     await this.markPendingRenewal();
   }
 
@@ -37,37 +36,6 @@ export class StreamingSaleSchedulerService {
 
     if (result.count > 0) {
       this.logger.log(`${result.count} ventas marcadas como EXPIRED`);
-    }
-  }
-
-  // Perfiles SOLD sin venta ACTIVE ni PAUSED → AVAILABLE
-  // Cubre ventas que expiraron y dejaron el perfil huérfano
-  async releaseOrphanProfiles() {
-    const soldProfiles = await this.prisma.accountProfile.findMany({
-      where: {
-        status: 'SOLD',
-        account: { status: 'ACTIVE' }, // ← solo cuentas activas, las demás las maneja el otro scheduler
-      },
-      select: {
-        id: true,
-        sales: {
-          where: { status: { in: [SaleStatus.ACTIVE, SaleStatus.PAUSED] } },
-          select: { id: true },
-          take: 1,
-        },
-      },
-    });
-
-    const orphanIds = soldProfiles
-      .filter((p) => p.sales.length === 0)
-      .map((p) => p.id);
-
-    if (orphanIds.length > 0) {
-      await this.prisma.accountProfile.updateMany({
-        where: { id: { in: orphanIds } },
-        data: { status: 'AVAILABLE' },
-      });
-      this.logger.log(`${orphanIds.length} perfiles liberados a AVAILABLE`);
     }
   }
 

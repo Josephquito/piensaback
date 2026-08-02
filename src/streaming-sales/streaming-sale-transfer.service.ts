@@ -1,5 +1,6 @@
 // streaming-account-transfer.service.ts
-import { BadRequestException, Injectable } from '@nestjs/common';
+import { BadRequestException } from '@nestjs/common';
+import { Injectable } from '@nestjs/common';
 import { KardexRefType, SaleStatus } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import { KardexService } from '../kardex/kardex.service';
@@ -126,11 +127,15 @@ export class StreamingSaleTransferService {
         });
 
         // c) Reasignar venta al perfil y cuenta destino
+        //    El traslado es un cambio real de estado, así que el
+        //    snapshot se actualiza junto con la relación viva.
         await tx.streamingSale.update({
           where: { id: sale.id },
           data: {
             profileId: targetProfile.id,
             accountId: targetAccount.id,
+            accountEmailSnapshot: targetAccount.email,
+            profileNoSnapshot: targetProfile.profileNo,
           },
         });
 
@@ -156,7 +161,7 @@ export class StreamingSaleTransferService {
               qty: daysLeft,
               refType: KardexRefType.PROFILE_TRANSFER,
               accountId: targetAccount.id,
-              allowNegative: true, // ← misma plataforma, el IN ya compensó
+              allowNegative: true,
             },
             tx,
           );

@@ -38,7 +38,10 @@ export class StreamingAccountDeletionService {
         `No se puede eliminar: hay ${activeSales} perfiles con ventas vigentes.`,
       );
 
-    const daysLeft = this.accounts.daysRemainingByDate(account.cutoffDate, today);
+    const daysLeft = this.accounts.daysRemainingByDate(
+      account.cutoffDate,
+      today,
+    );
 
     await this.prisma.$transaction(async (tx) => {
       // 1) Cerrar ventas vencidas que quedaron en ACTIVE o EXPIRED
@@ -58,10 +61,20 @@ export class StreamingAccountDeletionService {
           where: { id: { in: expiredSales.map((s) => s.id) } },
           data: { status: SaleStatus.CLOSED },
         });
-        await tx.accountProfile.updateMany({
-          where: { id: { in: expiredSales.map((s) => s.profileId) } },
-          data: { status: 'AVAILABLE' },
-        });
+
+        // profileId ahora es opcional en el schema (Int?) — filtramos
+        // por seguridad, aunque una venta ACTIVE/EXPIRED de esta cuenta
+        // siempre debería tener perfil vivo en la práctica.
+        const profileIds = expiredSales
+          .map((s) => s.profileId)
+          .filter((pid): pid is number => pid !== null);
+
+        if (profileIds.length > 0) {
+          await tx.accountProfile.updateMany({
+            where: { id: { in: profileIds } },
+            data: { status: 'AVAILABLE' },
+          });
+        }
       }
 
       // 2) Ajuste kardex — todos los perfiles AVAILABLE después del paso 1

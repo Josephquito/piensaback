@@ -211,33 +211,55 @@ export class StreamingAccountsService {
           },
         });
 
-        // 1) IDs de perfiles existentes
-        const oldProfiles = await tx.accountProfile.findMany({
+        // Perfiles existentes de la cuenta reciclada
+        const currentProfiles = await tx.accountProfile.findMany({
           where: { accountId: deleted.id },
-          select: { id: true },
+          select: { id: true, profileNo: true },
         });
-        const oldProfileIds = oldProfiles.map((p) => p.id);
 
-        // 2) Borrar ventas que referencian esos perfiles
-        if (oldProfileIds.length > 0) {
-          await tx.streamingSale.deleteMany({
-            where: { profileId: { in: oldProfileIds } },
+        // Resetear todos a AVAILABLE — el remove() previo ya exigió
+        // que no hubiera ventas vigentes, así que estaban vacíos
+        // (solo pueden haber quedado BLOCKED si la cuenta estaba
+        // inactiva antes de eliminarse).
+        await tx.accountProfile.updateMany({
+          where: { accountId: deleted.id },
+          data: { status: 'AVAILABLE' as const },
+        });
+
+        const currentCount = currentProfiles.length;
+
+        if (profilesTotal > currentCount) {
+          // Este ciclo trae más perfiles que el anterior — agregar los
+          // que faltan, continuando la numeración para no chocar con
+          // profileNo existentes.
+          const maxNo =
+            currentProfiles.length > 0
+              ? Math.max(...currentProfiles.map((p) => p.profileNo))
+              : 0;
+
+          await tx.accountProfile.createMany({
+            data: Array.from(
+              { length: profilesTotal - currentCount },
+              (_, i) => ({
+                accountId: deleted.id,
+                profileNo: maxNo + i + 1,
+                status: 'AVAILABLE' as const,
+              }),
+            ),
+          });
+        } else if (profilesTotal < currentCount) {
+          // Este ciclo trae menos perfiles — borrar los sobrantes
+          // (los de mayor profileNo). Seguro gracias a onDelete: SetNull
+          // en StreamingSale.profile — el historial de ventas de esos
+          // perfiles queda intacto vía snapshot.
+          const toRemove = [...currentProfiles]
+            .sort((a, b) => b.profileNo - a.profileNo)
+            .slice(0, currentCount - profilesTotal);
+
+          await tx.accountProfile.deleteMany({
+            where: { id: { in: toRemove.map((p) => p.id) } },
           });
         }
-
-        // 3) Borrar perfiles
-        await tx.accountProfile.deleteMany({
-          where: { accountId: deleted.id },
-        });
-
-        // 4) Crear perfiles nuevos
-        await tx.accountProfile.createMany({
-          data: Array.from({ length: profilesTotal }, (_, i) => ({
-            accountId: deleted.id,
-            profileNo: i + 1,
-            status: 'AVAILABLE' as const,
-          })),
-        });
 
         accountId = deleted.id;
       } else {

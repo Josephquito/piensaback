@@ -406,17 +406,21 @@ model StreamingSale {
   id         Int      @id @default(autoincrement())
   companyId  Int      @map("company_id")
   platformId Int      @map("platform_id")
-  accountId  Int      @map("account_id")
-  profileId  Int      @map("profile_id")
+  accountId  Int?     @map("account_id")   // ← ahora opcional
+  profileId  Int?     @map("profile_id")   // ← ahora opcional
   customerId Int      @map("customer_id")
+
+  // Snapshot — congela el estado real al crear/trasladar la venta
+  accountEmailSnapshot String @map("account_email_snapshot")
+  profileNoSnapshot    Int    @map("profile_no_snapshot")
 
   salePrice    Decimal @db.Decimal(12, 4) @map("sale_price")
   saleDate     DateTime @map("sale_date")
   daysAssigned Int      @map("days_assigned")
   cutoffDate   DateTime @map("cutoff_date")
 
-  costAtSale Decimal @db.Decimal(12, 4) @map("cost_at_sale") // dailyCost × daysAssigned
-  dailyCost  Decimal @db.Decimal(12, 4) @map("daily_cost")   // ← nuevo: avgCost del kardex al momento de venta
+  costAtSale Decimal @db.Decimal(12, 4) @map("cost_at_sale")
+  dailyCost  Decimal @db.Decimal(12, 4) @map("daily_cost")
 
   notes  String?
   status SaleStatus @default(ACTIVE)
@@ -429,8 +433,8 @@ model StreamingSale {
 
   company  Company           @relation(fields: [companyId], references: [id], onDelete: Cascade)
   platform StreamingPlatform @relation(fields: [platformId], references: [id], onDelete: Restrict)
-  account  StreamingAccount  @relation(fields: [accountId], references: [id], onDelete: Restrict)
-  profile  AccountProfile    @relation(fields: [profileId], references: [id], onDelete: Restrict)
+  account  StreamingAccount? @relation(fields: [accountId], references: [id], onDelete: SetNull)
+  profile  AccountProfile?   @relation(fields: [profileId], references: [id], onDelete: SetNull)
   customer Customer          @relation(fields: [customerId], references: [id], onDelete: Restrict)
 
   kardexMoves KardexMovement[]
@@ -446,9 +450,9 @@ model StreamingSale {
   @@index([cutoffDate])
   @@index([status])
   @@index([companyId, status])
-@@index([companyId, accountId])
-@@index([companyId, customerId])
-@@index([companyId, cutoffDate])
+  @@index([companyId, accountId])
+  @@index([companyId, customerId])
+  @@index([companyId, cutoffDate])
   @@map("streaming_sales")
 }
 

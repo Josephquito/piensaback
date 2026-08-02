@@ -40,7 +40,7 @@ export class SuppliersController {
   @Post()
   @RequirePermissions('SUPPLIERS:CREATE')
   create(@Body() dto: CreateSupplierDto, @Req() req: RequestWithUser) {
-    return this.suppliersService.create(dto, req.companyId!, req.user);
+    return this.suppliersService.create(dto, req.companyId!);
   }
 
   @Patch(':id')
@@ -50,13 +50,13 @@ export class SuppliersController {
     @Body() dto: UpdateSupplierDto,
     @Req() req: RequestWithUser,
   ) {
-    return this.suppliersService.update(id, dto, req.companyId!, req.user);
+    return this.suppliersService.update(id, dto, req.companyId!);
   }
 
   @Delete(':id')
   @RequirePermissions('SUPPLIERS:DELETE')
   remove(@Param('id', ParseIntPipe) id: number, @Req() req: RequestWithUser) {
-    return this.suppliersService.remove(id, req.companyId!, req.user);
+    return this.suppliersService.remove(id, req.companyId!);
   }
 
   @Post(':id/balance')
@@ -66,12 +66,7 @@ export class SuppliersController {
     @Body() dto: AdjustBalanceDto,
     @Req() req: RequestWithUser,
   ) {
-    return this.suppliersService.adjustBalance(
-      id,
-      dto,
-      req.companyId!,
-      req.user,
-    );
+    return this.suppliersService.adjustBalance(id, dto, req.companyId!);
   }
 
   @Get(':id/accounts')

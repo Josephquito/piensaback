@@ -32,6 +32,8 @@ export const SALE_SELECT = {
   pausedDaysLeft: true,
   creditAmount: true,
   creditRefunded: true,
+  accountEmailSnapshot: true,
+  profileNoSnapshot: true,
   createdAt: true,
   updatedAt: true,
   customer: { select: { id: true, name: true, contact: true } },
@@ -68,7 +70,6 @@ export class StreamingSalesService {
     }
   }
 
-  // Agrega días desde inicio del día UTC de la fecha base
   addDays(date: Date, days: number): Date {
     const base = new Date(
       Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate()),
@@ -77,7 +78,6 @@ export class StreamingSalesService {
     return base;
   }
 
-  // Calcula días restantes comparando solo fechas UTC
   daysRemaining(cutoffDate: Date, today: Date): number {
     return this.daysRemainingByDate(cutoffDate, today);
   }
@@ -129,6 +129,8 @@ export class StreamingSalesService {
         pausedDaysLeft: true,
         creditAmount: true,
         creditRefunded: true,
+        accountEmailSnapshot: true,
+        profileNoSnapshot: true,
       },
     });
     if (!sale) throw new NotFoundException('Venta no encontrada.');
@@ -153,8 +155,9 @@ export class StreamingSalesService {
 
     const account = await this.prisma.streamingAccount.findFirst({
       where: { id: dto.accountId, companyId },
-      select: { id: true, platformId: true, status: true },
+      select: { id: true, platformId: true, status: true, email: true },
     });
+
     if (!account) throw new NotFoundException('Cuenta no accesible.');
     if (
       account.status !== StreamingAccountStatus.ACTIVE &&
@@ -170,7 +173,7 @@ export class StreamingSalesService {
         accountId: dto.accountId,
         status: 'AVAILABLE',
       },
-      select: { id: true },
+      select: { id: true, profileNo: true },
     });
     if (!profile)
       throw new BadRequestException(
@@ -211,6 +214,8 @@ export class StreamingSalesService {
           platformId: account.platformId,
           accountId: dto.accountId,
           profileId: dto.profileId,
+          accountEmailSnapshot: account.email,
+          profileNoSnapshot: profile.profileNo,
           customerId: dto.customerId,
           salePrice,
           saleDate,
@@ -230,7 +235,6 @@ export class StreamingSalesService {
         data: { lastPurchaseAt: saleDate },
       });
 
-      // ← agregar esto
       this.eventEmitter.emit('sale.created', {
         customerId: dto.customerId,
         platformName: sale.platform.name,
@@ -370,21 +374,24 @@ export class StreamingSalesService {
         : this.daysRemainingByDate(sale.cutoffDate, today);
 
     return this.prisma.$transaction(async (tx) => {
-      // ← verificar estado de la cuenta
-      const account = await tx.streamingAccount.findUnique({
-        where: { id: sale.accountId },
-        select: { status: true },
-      });
+      const account = sale.accountId
+        ? await tx.streamingAccount.findUnique({
+            where: { id: sale.accountId },
+            select: { status: true },
+          })
+        : null;
 
       const profileStatus =
         account?.status === 'EXPIRED' || account?.status === 'INACTIVE'
           ? 'BLOCKED'
           : 'AVAILABLE';
 
-      await tx.accountProfile.update({
-        where: { id: sale.profileId },
-        data: { status: profileStatus },
-      });
+      if (sale.profileId) {
+        await tx.accountProfile.update({
+          where: { id: sale.profileId },
+          data: { status: profileStatus },
+        });
+      }
 
       const updatedSale = await tx.streamingSale.update({
         where: { id: sale.id },
@@ -405,7 +412,7 @@ export class StreamingSalesService {
             qty: remaining,
             unitCost: sale.dailyCost,
             refType: KardexRefType.PROFILE_SALE,
-            accountId: sale.accountId,
+            accountId: sale.accountId ?? undefined,
           },
           tx,
         );
@@ -431,16 +438,28 @@ export class StreamingSalesService {
         'Solo se pueden renovar ventas activas o expiradas.',
       );
 
-    // ← verificar estado de la cuenta
+    if (!sale.accountId || !sale.profileId)
+      throw new BadRequestException(
+        'No se puede renovar: la cuenta o perfil original ya no existen.',
+      );
+
+    // ← verificar estado de la cuenta y traer datos para el snapshot
     const account = await this.prisma.streamingAccount.findUnique({
       where: { id: sale.accountId },
-      select: { status: true },
+      select: { status: true, email: true },
     });
 
     if (account?.status === 'EXPIRED' || account?.status === 'INACTIVE')
       throw new BadRequestException(
         'No se puede renovar una venta de una cuenta inactiva o vencida.',
       );
+
+    const profile = await this.prisma.accountProfile.findUnique({
+      where: { id: sale.profileId },
+      select: { profileNo: true },
+    });
+    if (!profile)
+      throw new BadRequestException('El perfil original ya no existe.');
 
     const saleDate = this.parseDate(dto.saleDate, 'saleDate');
     const salePrice = this.parseDecimal(dto.salePrice, 'salePrice');
@@ -471,7 +490,7 @@ export class StreamingSalesService {
           platformId: sale.platformId,
           qty: dto.daysAssigned,
           refType: KardexRefType.PROFILE_SALE,
-          accountId: sale.accountId,
+          accountId: sale.accountId!,
         },
         tx,
       );
@@ -484,6 +503,8 @@ export class StreamingSalesService {
           platformId: sale.platformId,
           accountId: sale.accountId,
           profileId: sale.profileId,
+          accountEmailSnapshot: account!.email,
+          profileNoSnapshot: profile.profileNo,
           customerId,
           salePrice,
           saleDate,
@@ -512,7 +533,7 @@ export class StreamingSalesService {
       await tx.kardexMovement.updateMany({
         where: {
           companyId,
-          accountId: sale.accountId,
+          accountId: sale.accountId!,
           refType: KardexRefType.PROFILE_SALE,
           type: 'OUT',
           saleId: null,

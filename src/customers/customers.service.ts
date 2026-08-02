@@ -397,6 +397,14 @@ export class CustomersService {
       where: { customerId: id },
     });
 
+    // Si la cuenta o el perfil ya no existen (borrado físico), usamos
+    // el snapshot congelado al momento de la venta para no perder el dato.
+    const historyWithFallback = customer.sales.map((s) => ({
+      ...s,
+      account: s.account ?? { email: s.accountEmailSnapshot, status: null },
+      profile: s.profile ?? { profileNo: s.profileNoSnapshot },
+    }));
+
     return {
       customer: {
         id: customer.id,
@@ -414,7 +422,7 @@ export class CustomersService {
         activeSales,
         customerStatus: this.resolveStatus(allSalesCount, activeSales > 0),
       },
-      history: customer.sales,
+      history: historyWithFallback,
     };
   }
 

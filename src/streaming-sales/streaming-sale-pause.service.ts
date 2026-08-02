@@ -52,6 +52,11 @@ export class StreamingSalePauseService {
     if (sale.status !== SaleStatus.PAUSED)
       throw new BadRequestException('Solo se pueden reanudar ventas pausadas.');
 
+    if (!sale.accountId)
+      throw new BadRequestException(
+        'No se puede reanudar: la cuenta original ya no existe.',
+      );
+
     const account = await this.prisma.streamingAccount.findUnique({
       where: { id: sale.accountId },
       select: { status: true },

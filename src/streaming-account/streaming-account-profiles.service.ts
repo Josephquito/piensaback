@@ -106,6 +106,11 @@ export class StreamingAccountProfilesService {
           'No hay perfiles disponibles para eliminar.',
         );
 
+      // Borrado físico seguro: gracias a onDelete: SetNull en StreamingSale,
+      // cualquier venta histórica de este perfil simplemente queda con
+      // profileId: null, conservando accountEmailSnapshot/profileNoSnapshot
+      // para el historial del cliente. Ya no hace falta chequear si tiene
+      // ventas asociadas antes de borrar.
       await tx.accountProfile.delete({ where: { id: toDelete.id } });
 
       await tx.streamingAccount.update({
