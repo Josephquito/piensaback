@@ -13,6 +13,7 @@ Estado: auditoría inicial completada el 2026-12-16. Rama de trabajo: `auditoria
 | `05-contrato-metricas-clientes.md` | Campos de métricas del cliente y cómo se enlazan con el espejo de WhatsApp. |
 | `06-rendimiento.md` | Sistema de agilidad: cómo medir y la receta para que cada módulo responda rápido. |
 | `07-conexion-bot.md` | Conexión pendiente intranet ↔ bot: contrato de `from-bot` y qué falta del lado del agente. |
+| `08-despliegue.md` | Guía paso a paso para cargar migraciones, back y front a producción. |
 | `CHANGELOG.md` | Qué se cambió, cuándo y cómo se comprobó. |
 | `modulos/*.md` | Un archivo por módulo: qué hace cada función, qué tablas y kardex toca, qué hallazgos le afectan. Se actualiza **al corregir** cada módulo. |
 
