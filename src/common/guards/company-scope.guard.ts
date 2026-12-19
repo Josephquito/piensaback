@@ -36,6 +36,15 @@ export class CompanyScopeGuard implements CanActivate {
       throw new BadRequestException('x-company-id inválido.');
     }
 
+    // Atajo: la sesión ya validó el acceso a esta empresa en su misma consulta
+    // (ver JwtStrategy). Si por alguna razón no vino, se usa la validación completa de abajo.
+    const pre = actor.companyAccess;
+    if (pre && pre.companyId === companyId) {
+      if (!pre.ok) throw new NotFoundException('Company no accesible.');
+      req.companyId = companyId;
+      return true;
+    }
+
     if (actor.role === BaseRole.ADMIN) {
       const company = await this.prisma.company.findFirst({
         where: {

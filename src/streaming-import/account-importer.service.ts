@@ -373,8 +373,11 @@ export class AccountImporterService {
               status: initialSaleStatus,
             },
           });
-          await tx.customer.update({
-            where: { id: customerId },
+          await tx.customer.updateMany({
+            where: {
+              id: customerId,
+              OR: [{ lastPurchaseAt: null }, { lastPurchaseAt: { lt: p.saleDate } }],
+            },
             data: { lastPurchaseAt: p.saleDate },
           });
         }
@@ -422,8 +425,11 @@ export class AccountImporterService {
         select: { id: true },
       });
 
-      await tx.customer.update({
-        where: { id: customerId },
+      await tx.customer.updateMany({
+        where: {
+          id: customerId,
+          OR: [{ lastPurchaseAt: null }, { lastPurchaseAt: { lt: p.saleDate } }],
+        },
         data: { lastPurchaseAt: p.saleDate },
       });
 

@@ -9,33 +9,40 @@ import type { CurrentUserJwt } from '../common/types/current-user-jwt.type';
 import { CreateCustomerDto } from './dto/create-customer.dto';
 import { UpdateCustomerDto } from './dto/update-customer.dto';
 import { FromBotCustomerDto } from './dto/from-bot-customer.dto';
-import {
-  CustomerQueryDto,
-  CustomerSortBy,
-  CustomerStatusFilter,
-  SortOrder,
-} from './dto/customer-query.dto';
+import { CustomerQueryDto } from './dto/customer-query.dto';
 import { GoogleAuthService } from '../google/google-auth.service';
 import { GoogleContactsService } from '../google/google-contacts.service';
+import { normalizeContact, phoneKey } from './phone.util';
+import { computeFinance } from './customer-finance.util';
+import { resolveCustomerStatus } from './customer-status.util';
+import {
+  CUSTOMER_COLS,
+  FilaCliente,
+  SALES_COUNTS_LATERAL,
+  buildOrderBy,
+  buildWhere,
+  conEstado,
+} from './customers.queries';
 
+/** Campos del cliente que devuelven crear/editar/bot (las consultas usan CUSTOMER_COLS). */
 const CUSTOMER_SELECT = {
   id: true,
   name: true,
   contact: true,
-  source: true,
-  sourceNote: true,
+  origin: true,
+  legacySource: true,
+  legacySourceNote: true,
   notes: true,
+  whatsappName: true,
   balance: true,
   lastPurchaseAt: true,
+  lastContactAt: true,
   createdAt: true,
   updatedAt: true,
 } as const;
 
-const ACTIVE_SALE_STATUSES = [
-  SaleStatus.ACTIVE,
-  SaleStatus.PAUSED,
-  SaleStatus.EXPIRED,
-];
+/** ¿El error de Prisma ($queryRaw) es esta violación de Postgres? 23505 = único, 23503 = llave foránea. */
+const pgCode = (e: any): string | undefined => e?.meta?.code ?? e?.code;
 
 @Injectable()
 export class CustomersService {
@@ -60,108 +67,28 @@ export class CustomersService {
     return { accessToken, groupResourceName: company.googleGroupCustomers };
   }
 
-  // ─── Helpers ───────────────────────────────────────────────────────
+  // ─── CRUD (una consulta por operación; ver docs/06-rendimiento.md) ─────────
 
-  private async findAndAssert(id: number, companyId: number) {
-    const customer = await this.prisma.customer.findFirst({
-      where: { id, companyId },
-    });
-    if (!customer) throw new NotFoundException('Cliente no encontrado.');
-    return customer;
-  }
-
-  private resolveStatus(
-    totalSales: number,
-    hasActiveSales: boolean,
-  ): CustomerStatusFilter {
-    if (totalSales === 0) return CustomerStatusFilter.PROSPECT;
-    if (hasActiveSales) return CustomerStatusFilter.ACTIVE;
-    return CustomerStatusFilter.INACTIVE;
-  }
-
-  private buildWhere(
-    companyId: number,
-    query: CustomerQueryDto,
-  ): Prisma.CustomerWhereInput {
-    const where: Prisma.CustomerWhereInput = { companyId };
-    if (query.search?.trim()) {
-      const term = query.search.trim();
-      const normalizedTerm = term.replace(/\s+/g, '');
-      where.OR = [
-        { name: { contains: term, mode: 'insensitive' } },
-        { contact: { contains: normalizedTerm, mode: 'insensitive' } },
-      ];
-    }
-    if (query.source?.trim()) where.source = query.source;
-    if (query.status) {
-      switch (query.status) {
-        case CustomerStatusFilter.PROSPECT:
-          where.sales = { none: {} };
-          break;
-        case CustomerStatusFilter.ACTIVE:
-          where.sales = { some: { status: { in: ACTIVE_SALE_STATUSES } } };
-          break;
-        case CustomerStatusFilter.INACTIVE:
-          where.AND = [
-            { sales: { some: {} } },
-            { sales: { none: { status: { in: ACTIVE_SALE_STATUSES } } } },
-          ];
-          break;
-      }
-    }
-    return where;
-  }
-
-  private buildOrderBy(
-    query: CustomerQueryDto,
-  ): Prisma.CustomerOrderByWithRelationInput[] {
-    const dir = query.sortOrder ?? SortOrder.ASC;
-    const field = query.sortBy ?? CustomerSortBy.NAME;
-    const primary: Prisma.CustomerOrderByWithRelationInput =
-      field === CustomerSortBy.LAST_PURCHASE_AT
-        ? { lastPurchaseAt: { sort: dir, nulls: 'last' } }
-        : field === CustomerSortBy.ID
-          ? { id: dir }
-          : { [field]: dir };
-    return [primary, { id: 'asc' }];
-  }
-
-  // ─── CRUD ──────────────────────────────────────────────────────────
-
+  /** Listado paginado: filas con conteos + total, EN PARALELO (un solo viaje de espera). */
   async findAll(companyId: number, query: CustomerQueryDto) {
     const page = query.page ?? 1;
     const limit = query.limit ?? 50;
-    const skip = (page - 1) * limit;
-    const where = this.buildWhere(companyId, query);
-    const orderBy = this.buildOrderBy(query);
+    const where = buildWhere(companyId, query);
 
-    const [total, customers] = await this.prisma.$transaction([
-      this.prisma.customer.count({ where }),
-      this.prisma.customer.findMany({
-        where,
-        select: {
-          ...CUSTOMER_SELECT,
-          _count: { select: { sales: true } },
-          sales: {
-            where: { status: { in: ACTIVE_SALE_STATUSES } },
-            select: { id: true },
-            take: 1,
-          },
-        },
-        orderBy,
-        skip,
-        take: limit,
-      }),
+    const [rows, count] = await Promise.all([
+      this.prisma.$queryRaw<FilaCliente[]>`
+        SELECT ${CUSTOMER_COLS}, cnt.total, cnt.activas, cnt.pausadas, cnt.vencidas
+          FROM customers c ${SALES_COUNTS_LATERAL}
+         WHERE ${where}
+         ORDER BY ${buildOrderBy(query)}
+         LIMIT ${limit} OFFSET ${(page - 1) * limit}`,
+      this.prisma.$queryRaw<{ n: number }[]>`
+        SELECT COUNT(*)::int AS n FROM customers c WHERE ${where}`,
     ]);
-
-    const data = customers.map(({ sales, _count, ...c }) => ({
-      ...c,
-      totalSales: _count.sales,
-      customerStatus: this.resolveStatus(_count.sales, sales.length > 0),
-    }));
+    const total = count[0]?.n ?? 0;
 
     return {
-      data,
+      data: rows.map(conEstado),
       meta: {
         total,
         page,
@@ -173,32 +100,29 @@ export class CustomersService {
     };
   }
 
+  /** Detalle + sus ventas vivas, en una sola consulta. */
   async findOne(id: number, companyId: number) {
-    const customer = await this.prisma.customer.findFirst({
-      where: { id, companyId },
-      select: {
-        ...CUSTOMER_SELECT,
-        _count: { select: { sales: true } },
-        sales: {
-          where: { status: { in: ACTIVE_SALE_STATUSES } },
-          select: {
-            id: true,
-            salePrice: true,
-            cutoffDate: true,
-            platform: { select: { id: true, name: true } },
-            profile: { select: { profileNo: true } },
-          },
-        },
-      },
-    });
-    if (!customer) throw new NotFoundException('Cliente no encontrado.');
-    const { sales, _count, ...rest } = customer;
-    return {
-      ...rest,
-      totalSales: _count.sales,
-      activeSales: sales,
-      customerStatus: this.resolveStatus(_count.sales, sales.length > 0),
-    };
+    const rows = await this.prisma.$queryRaw<
+      (FilaCliente & { activeSales: any[] })[]
+    >`
+      SELECT ${CUSTOMER_COLS}, cnt.total, cnt.activas, cnt.pausadas, cnt.vencidas,
+        COALESCE((
+          SELECT json_agg(x ORDER BY x.id) FROM (
+            SELECT sa.id, sa.status::text AS status, sa.sale_price::text AS "salePrice",
+                   to_char(sa.cutoff_date, 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS "cutoffDate",
+                   json_build_object('id', p.id, 'name', p.name) AS platform,
+                   json_build_object('profileNo', COALESCE(ap.profile_no, sa.profile_no_snapshot)) AS profile
+              FROM streaming_sales sa
+              JOIN streaming_platforms p ON p.id = sa.platform_id
+              LEFT JOIN account_profiles ap ON ap.id = sa.profile_id
+             WHERE sa.customer_id = c.id AND sa.status IN ('ACTIVE','PAUSED','EXPIRED')
+          ) x), '[]'::json) AS "activeSales"
+        FROM customers c ${SALES_COUNTS_LATERAL}
+       WHERE c.id = ${id} AND c.company_id = ${companyId}`;
+    const r = rows[0];
+    if (!r) throw new NotFoundException('Cliente no encontrado.');
+    const { activeSales, ...fila } = r;
+    return { ...conEstado(fila), activeSales };
   }
 
   async create(
@@ -207,24 +131,18 @@ export class CustomersService {
     actor: CurrentUserJwt,
   ) {
     try {
-      const customer = await this.prisma.customer.create({
-        data: {
-          companyId,
-          name: dto.name,
-          contact: dto.contact?.replace(/\s+/g, '') ?? '',
-          source: dto.source ?? null,
-          sourceNote: dto.sourceNote ?? null,
-          notes: dto.notes ?? null,
-          balance: dto.balance ?? null,
-        },
-        select: { ...CUSTOMER_SELECT, id: true },
-      });
+      const rows = await this.prisma.$queryRaw<FilaCliente[]>`
+        INSERT INTO customers AS c (company_id, name, contact, origin, notes, balance, created_at, updated_at)
+        VALUES (${companyId}, ${dto.name}, ${normalizeContact(dto.contact)}, 'MANUAL',
+                ${dto.notes ?? null}, ${dto.balance ?? null}::numeric, now(), now())
+        RETURNING ${CUSTOMER_COLS}`;
+      const customer = rows[0];
 
       this.syncCreateToGoogle(customer, companyId).catch(() => null);
 
       return customer;
     } catch (e: any) {
-      if (e?.code === 'P2002')
+      if (pgCode(e) === '23505')
         throw new BadRequestException(
           'Ya existe un cliente con ese nombre en esta empresa.',
         );
@@ -238,33 +156,36 @@ export class CustomersService {
     companyId: number,
     actor: CurrentUserJwt,
   ) {
-    await this.findAndAssert(id, companyId);
-    const hasChanges = Object.values(dto).some((v) => v !== undefined);
-    if (!hasChanges)
+    const sets: Prisma.Sql[] = [];
+    if (dto.name !== undefined) sets.push(Prisma.sql`name = ${dto.name}`);
+    if (dto.contact !== undefined)
+      sets.push(Prisma.sql`contact = ${normalizeContact(dto.contact)}`);
+    if (dto.whatsappName !== undefined)
+      sets.push(Prisma.sql`whatsapp_name = ${dto.whatsappName.trim() || null}`);
+    if (dto.notes !== undefined) sets.push(Prisma.sql`notes = ${dto.notes}`);
+    if (dto.balance !== undefined)
+      sets.push(Prisma.sql`balance = ${dto.balance}::numeric`);
+    if (!sets.length)
       throw new BadRequestException('No hay campos para actualizar.');
+    sets.push(Prisma.sql`updated_at = now()`);
+
     try {
-      const customer = await this.prisma.customer.update({
-        where: { id },
-        data: {
-          ...(dto.name !== undefined ? { name: dto.name } : {}),
-          ...(dto.contact !== undefined
-            ? { contact: dto.contact.replace(/\s+/g, '') }
-            : {}),
-          ...(dto.source !== undefined ? { source: dto.source } : {}),
-          ...(dto.sourceNote !== undefined
-            ? { sourceNote: dto.sourceNote }
-            : {}),
-          ...(dto.notes !== undefined ? { notes: dto.notes } : {}),
-          ...(dto.balance !== undefined ? { balance: dto.balance } : {}),
-        },
-        select: { ...CUSTOMER_SELECT, id: true, googleContactId: true },
-      });
+      // Una sola sentencia: valida que sea de la empresa, actualiza y devuelve el resultado.
+      const rows = await this.prisma.$queryRaw<
+        (FilaCliente & { googleContactId: string | null })[]
+      >`
+        UPDATE customers AS c SET ${Prisma.join(sets, ', ')}
+         WHERE c.id = ${id} AND c.company_id = ${companyId}
+        RETURNING ${CUSTOMER_COLS}, c.google_contact_id AS "googleContactId"`;
+      const row = rows[0];
+      if (!row) throw new NotFoundException('Cliente no encontrado.');
 
-      this.syncUpdateToGoogle(customer, companyId).catch(() => null);
+      this.syncUpdateToGoogle(row, companyId).catch(() => null);
 
+      const { googleContactId, ...customer } = row;
       return customer;
     } catch (e: any) {
-      if (e?.code === 'P2002')
+      if (pgCode(e) === '23505')
         throw new BadRequestException(
           'Ya existe un cliente con ese nombre en esta empresa.',
         );
@@ -273,20 +194,21 @@ export class CustomersService {
   }
 
   async remove(id: number, companyId: number, actor: CurrentUserJwt) {
-    const customer = await this.findAndAssert(id, companyId);
     try {
-      await this.prisma.customer.delete({ where: { id } });
+      const rows = await this.prisma.$queryRaw<
+        { googleContactId: string | null }[]
+      >`
+        DELETE FROM customers c WHERE c.id = ${id} AND c.company_id = ${companyId}
+        RETURNING c.google_contact_id AS "googleContactId"`;
+      if (!rows[0]) throw new NotFoundException('Cliente no encontrado.');
 
-      this.syncDeleteToGoogle(customer.googleContactId, companyId).catch(
+      this.syncDeleteToGoogle(rows[0].googleContactId, companyId).catch(
         () => null,
       );
 
       return { ok: true, deletedId: id };
     } catch (e: any) {
-      if (
-        e instanceof Prisma.PrismaClientKnownRequestError &&
-        e.code === 'P2003'
-      ) {
+      if (pgCode(e) === '23503') {
         throw new BadRequestException(
           'No se puede eliminar: el cliente tiene ventas registradas.',
         );
@@ -370,146 +292,268 @@ export class CustomersService {
   // ─── Resto de métodos ──────────────────────────────────────────────
 
   async getHistory(id: number, companyId: number, query: CustomerQueryDto) {
-    const customer = await this.prisma.customer.findFirst({
-      where: { id, companyId },
-      include: {
-        sales: {
-          where: query.saleStatus ? { status: query.saleStatus } : {},
-          orderBy: { saleDate: 'desc' },
-          include: {
-            platform: { select: { name: true } },
-            account: { select: { email: true, status: true } },
-            profile: { select: { profileNo: true } },
-          },
+    // Cliente y ventas EN PARALELO (antes: cliente → ventas → 3 relaciones, una tras otra)
+    const [customer, sales] = await Promise.all([
+      this.prisma.customer.findFirst({
+        where: { id, companyId },
+        select: CUSTOMER_SELECT,
+      }),
+      this.prisma.streamingSale.findMany({
+        relationLoadStrategy: 'join', // plataforma/cuenta/perfil en la MISMA consulta
+        where: { customerId: id, companyId },
+        orderBy: { saleDate: 'desc' },
+        include: {
+          platform: { select: { name: true } },
+          account: { select: { email: true, status: true } },
+          profile: { select: { profileNo: true } },
         },
-      },
-    });
+      }),
+    ]);
     if (!customer) throw new NotFoundException('Cliente no encontrado.');
 
-    const totalSpent = customer.sales.reduce(
-      (acc, s) => acc + Number(s.salePrice),
-      0,
-    );
-    const activeSales = customer.sales.filter(
-      (s) => s.status === SaleStatus.ACTIVE,
+    // Las métricas se calculan SIEMPRE con todas las ventas; el filtro solo recorta la lista.
+    const all = sales;
+    const live = all.filter((s) => s.status !== SaleStatus.CLOSED);
+    const finance = computeFinance(all, customer.balance);
+    const activeSales = all.filter(
+      (s) => s.status === SaleStatus.ACTIVE || s.status === SaleStatus.PAUSED,
     ).length;
-    const allSalesCount = await this.prisma.streamingSale.count({
-      where: { customerId: id },
-    });
 
     // Si la cuenta o el perfil ya no existen (borrado físico), usamos
     // el snapshot congelado al momento de la venta para no perder el dato.
-    const historyWithFallback = customer.sales.map((s) => ({
-      ...s,
-      account: s.account ?? { email: s.accountEmailSnapshot, status: null },
-      profile: s.profile ?? { profileNo: s.profileNoSnapshot },
-    }));
+    const historyWithFallback = all
+      .filter((s) => !query.saleStatus || s.status === query.saleStatus)
+      .map((s) => ({
+        ...s,
+        account: s.account ?? { email: s.accountEmailSnapshot, status: null },
+        profile: s.profile ?? { profileNo: s.profileNoSnapshot },
+      }));
 
     return {
       customer: {
         id: customer.id,
         name: customer.name,
+        whatsappName: customer.whatsappName,
         contact: customer.contact,
-        source: customer.source,
-        sourceNote: customer.sourceNote,
+        origin: customer.origin,
+        legacySource: customer.legacySource,
+        legacySourceNote: customer.legacySourceNote,
         notes: customer.notes,
         balance: customer.balance,
-        lastPurchaseAt: customer.lastPurchaseAt,
+        lastPurchaseAt: all.reduce<Date | null>(
+          (m, s) => (!m || s.saleDate > m ? s.saleDate : m),
+          null,
+        ),
       },
       metrics: {
-        totalSales: allSalesCount,
-        totalSpent,
+        totalSales: all.length,
+        // Dinero (ver customer-finance.util.ts): comprado, reembolsado, saldo, neto…
+        ...finance,
+        // compatibilidad con el front anterior: "gastado" = consumo neto real
+        totalSpent: finance.netConsumed,
         activeSales,
-        customerStatus: this.resolveStatus(allSalesCount, activeSales > 0),
+        ...resolveCustomerStatus(
+          all.length,
+          live.map((s) => s.status),
+        ),
       },
       history: historyWithFallback,
     };
   }
 
-  async getSources(companyId: number): Promise<string[]> {
-    const rows = await this.prisma.customer.findMany({
-      where: { companyId, source: { not: null } },
-      select: { source: true },
-      distinct: ['source'],
-      orderBy: { source: 'asc' },
-    });
-    return rows.map((r) => r.source as string);
+  /** Siguiente número "Cliente N" (consulta SQL, sin cargar todos los clientes). */
+  private async maxCustomerNumber(
+    db: Pick<PrismaService, '$queryRaw'>,
+    companyId: number,
+  ): Promise<number> {
+    const rows = await db.$queryRaw<{ max: bigint | null }[]>`
+      SELECT MAX(SUBSTRING(LOWER(name) FROM '^cliente[[:space:]]+([0-9]+)$')::bigint) AS max
+      FROM customers
+      WHERE company_id = ${companyId} AND LOWER(name) ~ '^cliente[[:space:]]+[0-9]+$'`;
+    return Number(rows[0]?.max ?? 0);
   }
 
   async getNextCustomerNumber(
     companyId: number,
   ): Promise<{ nextNumber: number; suggestedName: string }> {
-    const customers = await this.prisma.customer.findMany({
-      where: {
-        companyId,
-        name: { startsWith: 'Cliente ', mode: 'insensitive' },
-      },
-      select: { name: true },
-    });
-
-    let max = 0;
-    for (const c of customers) {
-      const match = c.name.match(/^Cliente\s+(\d+)$/i);
-      if (match) {
-        const n = parseInt(match[1]);
-        if (n > max) max = n;
-      }
-    }
-
-    const nextNumber = max + 1;
+    const nextNumber =
+      (await this.maxCustomerNumber(this.prisma, companyId)) + 1;
     return { nextNumber, suggestedName: `Cliente ${nextNumber}` };
   }
 
-  async createFromBot(dto: FromBotCustomerDto) {
-    const companyId = parseInt(process.env.BOT_COMPANY_ID || '1');
-    const phone = dto.contact.replace(/\s+/g, '');
+  /** Cola en memoria por empresa: un cliente nuevo del bot a la vez, en orden de llegada. */
+  private readonly botQueues = new Map<number, Promise<unknown>>();
 
-    // Verificar si es proveedor
-    const isSupplier = await this.prisma.supplier.findFirst({
-      where: { companyId, contact: { contains: phone } },
-      select: { id: true },
+  private enqueueBot<T>(companyId: number, task: () => Promise<T>): Promise<T> {
+    const tail = this.botQueues.get(companyId) ?? Promise.resolve();
+    const run = tail.then(task, task);
+    const next = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    this.botQueues.set(companyId, next);
+    // limpia el mapa cuando la cola se vacía
+    void next.then(() => {
+      if (this.botQueues.get(companyId) === next)
+        this.botQueues.delete(companyId);
     });
+    return run;
+  }
 
-    if (isSupplier) {
+  /**
+   * Crea (o reconoce) un cliente que llegó por el bot.
+   *
+   * COLA (dos capas):
+   *  1. En memoria, por empresa: los mensajes simultáneos se atienden uno tras otro.
+   *  2. En base de datos (`pg_advisory_xact_lock`): protege también si hay varias instancias del back.
+   * La numeración "Cliente N" y la creación ocurren dentro de UNA transacción
+   * protegida por un candado de base de datos por empresa (`pg_advisory_xact_lock`).
+   * Si llegan varios mensajes a la vez, se atienden uno tras otro: nunca se calcula el
+   * mismo número dos veces ni se pierde un cliente. Funciona aunque haya varias
+   * instancias del back, porque el candado vive en la base de datos.
+   */
+  async createFromBot(dto: FromBotCustomerDto) {
+    const companyId = parseInt(process.env.BOT_COMPANY_ID ?? '', 10);
+    if (!Number.isInteger(companyId) || companyId <= 0) {
+      // Sin empresa configurada NO se adivina: antes caía en la empresa 1 (de pruebas)
+      throw new BadRequestException('BOT_COMPANY_ID no está configurado.');
+    }
+    const phone = normalizeContact(dto.contact);
+    const key = phoneKey(phone);
+    if (key.length < 7) {
+      return { ok: false, reason: 'invalid_phone' };
+    }
+    const whatsappName = dto.name?.trim().slice(0, 120) || null;
+
+    // Camino rápido (el habitual: el cliente ya existe), TODO en una sola consulta:
+    // descarta proveedores, lo busca por los últimos 9 dígitos, marca su último contacto y
+    // mantiene al día su nombre de WhatsApp (solo si cambió; uno vacío nunca borra el que hay).
+    const ya = await this.touchExisting(
+      this.prisma,
+      companyId,
+      key,
+      whatsappName,
+    );
+    if (ya.supplier) {
       console.log(`🚫 Proveedor ignorado en from-bot: [${phone}]`);
       return { ok: false, reason: 'supplier' };
     }
-
-    // Verificar si ya existe por contacto
-    const existing = await this.prisma.customer.findFirst({
-      where: { companyId, contact: phone },
-    });
-
-    if (existing) {
-      console.log(`👤 Contacto ya existe: [${phone}] ${existing.name}`);
-      return { ok: true, created: false, id: existing.id };
+    if (ya.id) {
+      return {
+        ok: true,
+        created: false,
+        id: ya.id,
+        nameUpdated: !!ya.nameChanged,
+      };
     }
 
-    // Obtener siguiente número
-    const { suggestedName } = await this.getNextCustomerNumber(companyId);
+    return this.enqueueBot(companyId, () =>
+      this.createFromBotTurn(companyId, phone, key, whatsappName),
+    );
+  }
 
-    try {
-      const customer = await this.prisma.customer.create({
-        data: {
-          companyId,
-          name: suggestedName,
-          contact: phone,
-          source: 'OTHER',
-          sourceNote: 'BOT',
-          notes: dto.name ?? null,
-        },
-        select: { ...CUSTOMER_SELECT, id: true },
-      });
+  /**
+   * Si el cliente existe: marca `last_contact_at` y actualiza el nombre de WhatsApp. Una sola sentencia.
+   * `supplier` = ese teléfono es de un proveedor (no se crea ni se toca nada).
+   */
+  private async touchExisting(
+    db: Pick<PrismaService, '$queryRaw'>,
+    companyId: number,
+    key: string,
+    whatsappName: string | null,
+  ) {
+    const rows = await db.$queryRaw<
+      {
+        supplier: number;
+        id: number | null;
+        name: string | null;
+        nameChanged: boolean | null;
+      }[]
+    >`
+      WITH sup AS (
+        SELECT 1 FROM suppliers
+         WHERE company_id = ${companyId} AND contact LIKE ${`%${key}%`} LIMIT 1),
+      ex AS (
+        SELECT id, whatsapp_name FROM customers
+         WHERE company_id = ${companyId} AND contact LIKE ${`%${key}`}
+           AND NOT EXISTS (SELECT 1 FROM sup)
+         ORDER BY id LIMIT 1),
+      up AS (
+        UPDATE customers c SET
+          last_contact_at = now(),
+          whatsapp_name = COALESCE(${whatsappName}::text, c.whatsapp_name),
+          updated_at = CASE WHEN ${whatsappName}::text IS NOT NULL
+                             AND ${whatsappName}::text IS DISTINCT FROM c.whatsapp_name
+                            THEN now() ELSE c.updated_at END
+          FROM ex WHERE c.id = ex.id
+        RETURNING c.id, c.name, (ex.whatsapp_name IS DISTINCT FROM c.whatsapp_name) AS name_changed)
+      SELECT (SELECT COUNT(*) FROM sup)::int AS supplier,
+             (SELECT id FROM up) AS id, (SELECT name FROM up) AS name,
+             (SELECT name_changed FROM up) AS "nameChanged"`;
+    return rows[0] ?? { supplier: 0, id: null, name: null, nameChanged: null };
+  }
 
-      this.syncCreateToGoogle(customer, companyId).catch(() => null);
+  /** Un turno de la cola: numerar y crear dentro de una transacción con candado. */
+  private async createFromBotTurn(
+    companyId: number,
+    phone: string,
+    key: string,
+    whatsappName: string | null,
+  ) {
+    const MAX_INTENTOS = 3;
+    for (let intento = 1; ; intento++) {
+      try {
+        const result = await this.prisma.$transaction(
+          async (tx) => {
+            // 1) Turno: espera a que termine el que está adentro (por empresa)
+            await tx.$executeRaw`SELECT pg_advisory_xact_lock(7001, ${companyId}::int)`;
 
-      console.log(`👤 Nuevo cliente desde bot: ${suggestedName} [${phone}]`);
-      return { ok: true, created: true, id: customer.id };
-    } catch (e: any) {
-      if (e?.code === 'P2002') {
-        return { ok: true, created: false };
+            // 2) ¿Ya existe? Puede haberlo creado quien tenía el turno antes
+            const existing = await this.touchExisting(
+              tx,
+              companyId,
+              key,
+              whatsappName,
+            );
+            if (existing.id) {
+              return {
+                created: false as const,
+                id: existing.id,
+                name: existing.name ?? '',
+              };
+            }
+
+            // 3) Número siguiente y creación, con el candado aún tomado
+            const next = (await this.maxCustomerNumber(tx, companyId)) + 1;
+            const name = `Cliente ${next}`;
+            const customer = await tx.customer.create({
+              data: {
+                companyId,
+                name,
+                contact: phone,
+                whatsappName,
+                origin: 'BOT', // lo creó el bot al escribir por WhatsApp
+                lastContactAt: new Date(), // acaba de escribir
+              },
+              select: { ...CUSTOMER_SELECT, id: true },
+            });
+            return { created: true as const, id: customer.id, name, customer };
+          },
+          { timeout: 15000, maxWait: 15000 },
+        );
+
+        if (!result.created) {
+          console.log(`👤 Contacto ya existe: [${phone}] ${result.name}`);
+          return { ok: true, created: false, id: result.id };
+        }
+        this.syncCreateToGoogle(result.customer, companyId).catch(() => null);
+        console.log(`👤 Nuevo cliente desde bot: ${result.name} [${phone}]`);
+        return { ok: true, created: true, id: result.id };
+      } catch (e: any) {
+        // Red de seguridad: si algo escribió el mismo nombre por fuera de la cola, reintenta con el siguiente
+        if (e?.code === 'P2002' && intento < MAX_INTENTOS) continue;
+        throw e;
       }
-      throw e;
     }
   }
 }

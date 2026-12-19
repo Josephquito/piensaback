@@ -24,6 +24,8 @@ import { CompanyScopeGuard } from '../common/guards/company-scope.guard';
 import { RequirePermissions } from '../common/decorators/require-permissions.decorator';
 
 import { CustomersService } from './customers.service';
+import { CustomersProfileService } from './customers-profile.service';
+import { UserToday } from '../common/decorators/user-date.decorator';
 import { CustomersImportExportService } from './customers-import-export.service';
 import { CreateCustomerDto } from './dto/create-customer.dto';
 import { UpdateCustomerDto } from './dto/update-customer.dto';
@@ -37,6 +39,7 @@ export class CustomersController {
   constructor(
     private readonly customersService: CustomersService,
     private readonly importExportService: CustomersImportExportService,
+    private readonly profileService: CustomersProfileService,
   ) {}
 
   // ── Listado paginado ──────────────────────────────────────────────────────
@@ -52,11 +55,11 @@ export class CustomersController {
     return this.customersService.getNextCustomerNumber(req.companyId!);
   }
 
-  // ── Orígenes únicos ───────────────────────────────────────────────────────
-  @Get('sources')
+  // ── Buscar cliente por teléfono (espejo de WhatsApp → cliente) ───────────
+  @Get('by-phone')
   @RequirePermissions('CUSTOMERS:READ')
-  getSources(@Req() req: RequestWithUser) {
-    return this.customersService.getSources(req.companyId!);
+  findByPhone(@Query('phone') phone: string, @Req() req: RequestWithUser) {
+    return this.profileService.findByPhone(req.companyId!, phone ?? '');
   }
 
   // ── Plantilla CSV ─────────────────────────────────────────────────────────
@@ -129,6 +132,17 @@ export class CustomersController {
   @RequirePermissions('CUSTOMERS:READ')
   findOne(@Param('id', ParseIntPipe) id: number, @Req() req: RequestWithUser) {
     return this.customersService.findOne(id, req.companyId!);
+  }
+
+  // ── Perfil 360 (métricas + ventas vivas + calidad del servicio) ───────────
+  @Get(':id/profile')
+  @RequirePermissions('CUSTOMERS:READ')
+  getProfile(
+    @Param('id', ParseIntPipe) id: number,
+    @Req() req: RequestWithUser,
+    @UserToday() today: Date,
+  ) {
+    return this.profileService.getProfile(id, req.companyId!, today);
   }
 
   // ── Historial ─────────────────────────────────────────────────────────────

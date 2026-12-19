@@ -1,5 +1,6 @@
 generator client {
-  provider = "prisma-client-js"
+  provider        = "prisma-client-js"
+  previewFeatures = ["relationJoins"]
 }
 
 datasource db {
@@ -53,12 +54,10 @@ enum PermissionResource {
   KARDEX
 }
 
-enum CustomerSource {
-  INSTAGRAM
-  FACEBOOK
-  WHATSAPP
-  REFERRAL
-  OTHER
+/// Cómo se creó el cliente (lo detecta el sistema, no se elige)
+enum CustomerOrigin {
+  MANUAL // creado a mano en la intranet
+  BOT    // creado automáticamente por el bot al escribir por WhatsApp
 }
 
 enum CampaignStatus {
@@ -291,11 +290,17 @@ model Customer {
   companyId    Int             @map("company_id")
   name         String
   contact      String
-  source       CustomerSource?
-  sourceNote   String?         @map("source_note")
+  origin       CustomerOrigin  @default(MANUAL)
+  /// Origen que se elegía a mano antes (FACEBOOK, INSTAGRAM, CONOCIDO…). Solo histórico, ya no se edita.
+  legacySource     String?     @map("legacy_source")
+  legacySourceNote String?     @map("legacy_source_note")
   notes        String?
+  /// Nombre del perfil de WhatsApp (opcional; el nombre del sistema sigue siendo "Cliente N")
+  whatsappName String?         @map("whatsapp_name")
   balance      Decimal?  @db.Decimal(12, 2)
   lastPurchaseAt DateTime?     @map("last_purchase_at")
+  /// Última vez que el cliente escribió por WhatsApp (lo actualiza el bot en cada mensaje)
+  lastContactAt  DateTime?     @map("last_contact_at")
 
   googleContactId String? @map("google_contact_id")
 

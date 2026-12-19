@@ -56,3 +56,9 @@ pids
 report.[0-9]*.[0-9]*.[0-9]*.[0-9]*.json
 
 /generated/prisma
+
+# entorno local con la rama de BD de desarrollo (contiene credenciales)
+/.env.dev
+
+# Listados de revisión con datos de clientes (privados)
+/revision/

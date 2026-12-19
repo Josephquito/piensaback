@@ -1,10 +1,12 @@
 // src/customers/dto/from-bot-customer.dto.ts
-import { IsString, IsNotEmpty } from 'class-validator';
+import { IsString, IsNotEmpty, IsOptional, MaxLength } from 'class-validator';
 
 export class FromBotCustomerDto {
+  /** Nombre del perfil de WhatsApp (opcional: no todos lo tienen; uno vacío nunca borra el guardado) */
+  @IsOptional()
   @IsString()
-  @IsNotEmpty()
-  name: string;
+  @MaxLength(120)
+  name?: string;
 
   @IsString()
   @IsNotEmpty()

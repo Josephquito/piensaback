@@ -1,19 +1,9 @@
-import {
-  IsEnum,
-  IsOptional,
-  IsString,
-  MinLength,
-  ValidateIf,
-} from 'class-validator';
+import { IsOptional, Matches, IsString, MinLength } from 'class-validator';
 
-export enum CustomerSource {
-  INSTAGRAM = 'INSTAGRAM',
-  FACEBOOK = 'FACEBOOK',
-  WHATSAPP = 'WHATSAPP',
-  REFERRAL = 'REFERRAL',
-  OTHER = 'OTHER',
-}
-
+/**
+ * Crear un cliente a mano: solo nombre y número.
+ * El origen (MANUAL) lo asigna el sistema; el nombre de WhatsApp se agrega después editando.
+ */
 export class CreateCustomerDto {
   @IsString()
   @MinLength(2)
@@ -24,19 +14,14 @@ export class CreateCustomerDto {
   contact: string;
 
   @IsOptional()
-  @IsEnum(CustomerSource)
-  source?: CustomerSource;
-
-  @ValidateIf((o) => o.source === CustomerSource.OTHER)
-  @IsString()
-  @MinLength(2)
-  sourceNote?: string;
-
-  @IsOptional()
   @IsString()
   notes?: string;
 
+  /** Monto con hasta 2 decimales, ej. "5" o "-2.50" */
   @IsOptional()
   @IsString()
+  @Matches(/^-?\d{1,10}(\.\d{1,2})?$/, {
+    message: 'balance debe ser un monto válido (ej. 5.00)',
+  })
   balance?: string;
 }

@@ -1,11 +1,10 @@
 import {
-  IsEnum,
   IsOptional,
+  Matches,
   IsString,
+  MaxLength,
   MinLength,
-  ValidateIf,
 } from 'class-validator';
-import { CustomerSource } from './create-customer.dto';
 
 export class UpdateCustomerDto {
   @IsOptional()
@@ -18,21 +17,21 @@ export class UpdateCustomerDto {
   @MinLength(7)
   contact?: string;
 
+  /** Nombre del perfil de WhatsApp (vacío = borrarlo) */
   @IsOptional()
-  @IsEnum(CustomerSource)
-  source?: CustomerSource;
-
-  @ValidateIf((o) => o.source === CustomerSource.OTHER)
-  @IsOptional() // ← agrega este
   @IsString()
-  @MinLength(2)
-  sourceNote?: string;
+  @MaxLength(120)
+  whatsappName?: string;
 
   @IsOptional()
   @IsString()
   notes?: string;
 
+  /** Monto con hasta 2 decimales, ej. "5" o "-2.50" */
   @IsOptional()
   @IsString()
+  @Matches(/^-?\d{1,10}(\.\d{1,2})?$/, {
+    message: 'balance debe ser un monto válido (ej. 5.00)',
+  })
   balance?: string;
 }

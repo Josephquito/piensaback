@@ -16,22 +16,22 @@ import {
   SortOrder,
 } from './dto/customer-query.dto';
 import { Prisma } from '@prisma/client';
+import { normalizeContact } from './phone.util';
+import {
+  LIVE_SALE_STATUSES,
+  resolveCustomerStatus,
+  statusWhere,
+} from './customer-status.util';
 
-const CSV_HEADERS = [
-  'name',
-  'contact',
-  'source',
-  'sourceNote',
-  'notes',
-  'balance',
-];
+// Columnas de la plantilla. Los CSV viejos con 'source'/'sourceNote' se siguen aceptando (se ignoran).
+const CSV_HEADERS = ['name', 'contact', 'notes', 'balance'];
 
 const EXPORT_HEADERS = [
   'id',
   'name',
   'contact',
-  'source',
-  'sourceNote',
+  'origin',
+  'whatsappName',
   'notes',
   'balance',
   'totalSales',
@@ -50,15 +50,6 @@ export class CustomersImportExportService {
     }
   }
 
-  private resolveStatus(
-    totalSales: number,
-    hasActiveSales: boolean,
-  ): CustomerStatusFilter {
-    if (totalSales === 0) return CustomerStatusFilter.PROSPECT;
-    if (hasActiveSales) return CustomerStatusFilter.ACTIVE;
-    return CustomerStatusFilter.INACTIVE;
-  }
-
   private buildWhere(
     companyId: number,
     query: CustomerQueryDto,
@@ -72,23 +63,8 @@ export class CustomersImportExportService {
         { contact: { contains: term, mode: 'insensitive' } },
       ];
     }
-    if (query.source?.trim()) where.source = query.source;
-    if (query.status) {
-      switch (query.status) {
-        case CustomerStatusFilter.PROSPECT:
-          where.sales = { none: {} };
-          break;
-        case CustomerStatusFilter.ACTIVE:
-          where.sales = { some: { status: SaleStatus.ACTIVE } };
-          break;
-        case CustomerStatusFilter.INACTIVE:
-          where.AND = [
-            { sales: { some: {} } },
-            { sales: { none: { status: SaleStatus.ACTIVE } } },
-          ];
-          break;
-      }
-    }
+    if (query.origin) where.origin = query.origin;
+    if (query.status) Object.assign(where, statusWhere(query.status));
     return where;
   }
 
@@ -107,14 +83,7 @@ export class CustomersImportExportService {
   // ── Plantilla ─────────────────────────────────────────────────────────────
 
   getImportTemplate(): Buffer {
-    const example = [
-      'Juan Pérez',
-      '+593999999999',
-      'INSTAGRAM',
-      '',
-      'Cliente VIP',
-      '5.00',
-    ];
+    const example = ['Juan Pérez', '+593999999999', 'Cliente VIP', '5.00'];
     return Buffer.from(
       [CSV_HEADERS.join(','), example.join(',')].join('\n'),
       'utf-8',
@@ -133,8 +102,8 @@ export class CustomersImportExportService {
         id: true,
         name: true,
         contact: true,
-        source: true,
-        sourceNote: true,
+        origin: true,
+        whatsappName: true,
         notes: true,
         balance: true,
         lastPurchaseAt: true,
@@ -142,9 +111,8 @@ export class CustomersImportExportService {
         updatedAt: true,
         _count: { select: { sales: true } },
         sales: {
-          where: { status: SaleStatus.ACTIVE },
-          select: { id: true },
-          take: 1,
+          where: { status: { in: LIVE_SALE_STATUSES } },
+          select: { status: true },
         },
       },
       orderBy,
@@ -153,11 +121,16 @@ export class CustomersImportExportService {
     const rows = customers.map(({ sales, _count, ...c }) => ({
       ...c,
       totalSales: _count.sales,
-      customerStatus: this.resolveStatus(_count.sales, sales.length > 0),
+      ...resolveCustomerStatus(
+        _count.sales,
+        sales.map((s) => s.status),
+      ),
     }));
 
     const escape = (v: unknown) => {
-      const s = v == null ? '' : String(v);
+      let s = v == null ? '' : String(v);
+      // Evita inyección de fórmulas al abrir el CSV en Excel/Sheets
+      if (/^[=+\-@\t\r]/.test(s) && !/^\+?\d[\d\s-]*$/.test(s)) s = `'${s}`;
       return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
     };
 
@@ -214,8 +187,6 @@ export class CustomersImportExportService {
       const dto = plainToInstance(ImportCustomerRowDto, {
         name: raw['name'] || undefined,
         contact: raw['contact'] || undefined,
-        source: raw['source'] || undefined,
-        sourceNote: raw['sourcenote'] || undefined,
         notes: raw['notes'] || undefined,
         balance: raw['balance'] || undefined,
       });
@@ -257,9 +228,8 @@ export class CustomersImportExportService {
         data: toCreate.map((r) => ({
           companyId,
           name: r.dto.name,
-          contact: r.dto.contact ?? null,
-          source: r.dto.source ?? null,
-          sourceNote: r.dto.sourceNote ?? null,
+          contact: normalizeContact(r.dto.contact),
+          origin: 'MANUAL' as const, // importado a mano
           notes: r.dto.notes ?? null,
           balance: r.dto.balance ?? null,
         })),
@@ -274,12 +244,13 @@ export class CustomersImportExportService {
         toUpdate.slice(i, i + BATCH_SIZE).map((r) =>
           this.prisma.customer.update({
             where: { id: existingMap.get(r.dto.name.toLowerCase())! },
+            // Solo se actualiza lo que trae el CSV: una celda vacía NO borra el dato existente
             data: {
-              contact: r.dto.contact ?? null,
-              source: r.dto.source ?? null,
-              sourceNote: r.dto.sourceNote ?? null,
-              notes: r.dto.notes ?? null,
-              balance: r.dto.balance ?? null,
+              ...(r.dto.contact
+                ? { contact: normalizeContact(r.dto.contact) }
+                : {}),
+              ...(r.dto.notes ? { notes: r.dto.notes } : {}),
+              ...(r.dto.balance ? { balance: r.dto.balance } : {}),
             },
           }),
         ),

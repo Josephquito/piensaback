@@ -1,13 +1,14 @@
 import { Transform } from 'class-transformer';
 import { IsEnum, IsInt, IsOptional, IsString, Max, Min } from 'class-validator';
-import { SaleStatus } from '@prisma/client';
-import { CustomerSource } from '@prisma/client';
+import { CustomerOrigin, SaleStatus } from '@prisma/client';
 
 // ── Status derivado (calculado en runtime, no en DB) ──────────────────────────
 export enum CustomerStatusFilter {
   PROSPECT = 'PROSPECT', // sin ventas
-  ACTIVE = 'ACTIVE', // tiene al menos 1 venta ACTIVE
-  INACTIVE = 'INACTIVE', // tuvo ventas pero ninguna activa
+  ACTIVE = 'ACTIVE', // tiene días a favor: venta ACTIVE o PAUSED (cuenta caída)
+  IN_REPLACEMENT = 'IN_REPLACEMENT', // activo con algún perfil pausado esperando reposición
+  EXPIRED = 'EXPIRED', // solo ventas vencidas
+  INACTIVE = 'INACTIVE', // tuvo ventas pero todas cerradas
 }
 
 // ── Campos por los que se puede ordenar ──────────────────────────────────────
@@ -15,6 +16,7 @@ export enum CustomerSortBy {
   NAME = 'name',
   LAST_PURCHASE_AT = 'lastPurchaseAt',
   CREATED_AT = 'createdAt',
+  LAST_CONTACT_AT = 'lastContactAt',
   BALANCE = 'balance',
   ID = 'id',
 }
@@ -36,10 +38,10 @@ export class CustomerQueryDto {
   @IsEnum(CustomerStatusFilter)
   status?: CustomerStatusFilter;
 
-  /** Filtro por origen (valor exacto del campo source) */
+  /** Filtro por cómo se creó: MANUAL (intranet) o BOT (WhatsApp) */
   @IsOptional()
-  @IsEnum(CustomerSource)
-  source?: CustomerSource;
+  @IsEnum(CustomerOrigin)
+  origin?: CustomerOrigin;
 
   /** Filtro por saleStatus para el historial */
   @IsOptional()

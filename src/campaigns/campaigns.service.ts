@@ -129,7 +129,7 @@ export class CampaignsService {
             id: true,
             name: true,
             contact: true,
-            source: true,
+            origin: true,
             lastPurchaseAt: true,
             _count: { select: { sales: true } },
           },

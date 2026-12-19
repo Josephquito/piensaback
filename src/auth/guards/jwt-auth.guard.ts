@@ -25,7 +25,13 @@ export class JwtAuthGuard extends AuthGuard('jwt') {
       return true;
     }
 
-    // 2️⃣ Si no es pública, exigir JWT
+    // 2️⃣ Si ya lo autenticó el guard global, no se valida otra vez
+    //    (los controladores también declaran @UseGuards(JwtAuthGuard): antes la sesión
+    //    se verificaba dos veces por petición, con sus consultas a la base de datos).
+    const req = context.switchToHttp().getRequest();
+    if (req.user) return true;
+
+    // 3️⃣ Si no es pública, exigir JWT
     return super.canActivate(context);
   }
 

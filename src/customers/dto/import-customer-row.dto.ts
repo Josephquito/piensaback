@@ -1,12 +1,4 @@
-import {
-  IsEnum,
-  IsNotEmpty,
-  IsOptional,
-  IsString,
-  MinLength,
-  ValidateIf,
-} from 'class-validator';
-import { CustomerSource } from './create-customer.dto';
+import { IsNotEmpty, IsOptional, IsString, MinLength } from 'class-validator';
 
 export class ImportCustomerRowDto {
   @IsNotEmpty()
@@ -18,16 +10,6 @@ export class ImportCustomerRowDto {
   @IsString()
   @MinLength(7)
   contact: string;
-
-  @IsOptional()
-  @IsEnum(CustomerSource)
-  source?: CustomerSource;
-
-  @ValidateIf((o) => o.source === CustomerSource.OTHER)
-  @IsNotEmpty()
-  @IsString()
-  @MinLength(2)
-  sourceNote?: string;
 
   @IsOptional()
   @IsString()

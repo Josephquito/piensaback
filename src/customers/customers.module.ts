@@ -5,6 +5,7 @@ import { memoryStorage } from 'multer';
 import { CustomersController } from './customers.controller';
 import { CustomersBotController } from './customers-bot.controller';
 import { CustomersService } from './customers.service';
+import { CustomersProfileService } from './customers-profile.service';
 import { PrismaModule } from '../../prisma/prisma.module';
 import { CustomersImportExportService } from './customers-import-export.service';
 import { GoogleModule } from '../google/google-auth.module';
@@ -16,7 +17,15 @@ import { GoogleModule } from '../google/google-auth.module';
     MulterModule.register({ storage: memoryStorage() }),
   ],
   controllers: [CustomersController, CustomersBotController],
-  providers: [CustomersService, CustomersImportExportService],
-  exports: [CustomersService, CustomersImportExportService],
+  providers: [
+    CustomersService,
+    CustomersProfileService,
+    CustomersImportExportService,
+  ],
+  exports: [
+    CustomersService,
+    CustomersProfileService,
+    CustomersImportExportService,
+  ],
 })
 export class CustomersModule {}

@@ -230,8 +230,11 @@ export class StreamingSalesService {
         select: SALE_SELECT,
       });
 
-      await tx.customer.update({
-        where: { id: dto.customerId },
+      await tx.customer.updateMany({
+        where: {
+          id: dto.customerId,
+          OR: [{ lastPurchaseAt: null }, { lastPurchaseAt: { lt: saleDate } }],
+        },
         data: { lastPurchaseAt: saleDate },
       });
 
@@ -519,8 +522,11 @@ export class StreamingSalesService {
         select: SALE_SELECT,
       });
 
-      await tx.customer.update({
-        where: { id: customerId },
+      await tx.customer.updateMany({
+        where: {
+          id: customerId,
+          OR: [{ lastPurchaseAt: null }, { lastPurchaseAt: { lt: saleDate } }],
+        },
         data: { lastPurchaseAt: saleDate },
       });
 
