@@ -1,6 +1,6 @@
 # 07 · Conexión intranet ↔ bot (agente de WhatsApp)
 
-**Estado: PENDIENTE de conectar.** El lado de la intranet está listo y probado. Falta el lado del bot (`kommo-agent`) y la configuración de producción.
+**Estado: conectado en código, pendiente de probar en producción.** El bot (`kommo-agent`, `src/integrations/intranet`) ya llama a `from-bot` en cada mensaje del cliente. Falta desplegar y ejecutar las pruebas de abajo.
 
 ## Para qué sirve
 Cada vez que un cliente escribe por WhatsApp, el bot avisa a la intranet y esta, en una sola consulta:
@@ -17,7 +17,7 @@ Sin esta conexión: no se crean clientes automáticamente, "Último contacto" qu
 | Elemento | Detalle |
 |---|---|
 | Header | `x-api-key: <BOT_API_KEY>` (sin ella → 401) |
-| Cuerpo | `{ "contact": "0991234567", "name": "Nombre de WhatsApp" }` — `contact` obligatorio (cualquier formato; se normaliza a `+593…`); `name` **opcional**, máx. 120 |
+| Cuerpo | `{ "contact": "0991234567", "name": "Nombre de WhatsApp", "at": "2026-12-19T15:04:05Z" }` — `contact` obligatorio (cualquier formato; se normaliza a `+593…`); `name` **opcional**, máx. 120; `at` **opcional**, hora real del mensaje (ISO; si falta o es futura se usa "ahora"; el último contacto nunca retrocede) |
 | Empresa | la fija la variable `BOT_COMPANY_ID` del servidor (si no está, responde 400; no adivina) |
 | Respuestas | `{ok:true, created:true, id}` nuevo · `{ok:true, created:false, id, nameUpdated}` existente · `{ok:false, reason:'supplier'}` proveedor · `{ok:false, reason:'invalid_phone'}` teléfono inválido (<7 dígitos) |
 | Concurrencia | cola por empresa + candado de base de datos: dos mensajes simultáneos nunca generan el mismo "Cliente N" (probado: 30 llamadas simultáneas desde 2 procesos) |
@@ -43,6 +43,12 @@ Punto de enganche: `src/webhook/webhook.service.ts`, en el bloque `if (e.origen 
 5. Intranet caída → el bot sigue recibiendo y respondiendo 200 a Meta.
 6. Llave incorrecta → 401 (y el bot lo registra en el log).
 7. Dos mensajes simultáneos de números nuevos → números consecutivos distintos.
+
+## Google Contacts
+Al crear un cliente por `from-bot` la intranet crea su contacto en Google en segundo plano: idempotente (guarda `googleContactId` apenas Google lo crea), 3 reintentos y error visible en el log (`❌ Google:`). Si el cliente ya existe pero no tiene `googleContactId`, el siguiente mensaje lo reintenta. Requiere `googleConnected` en la empresa.
+
+## Seguridad del webhook (lado bot)
+Definir `WHATSAPP_APP_SECRET` en el bot: valida `X-Hub-Signature-256` de Meta. Si el proveedor (Dualhook) no reenvía la firma, quitar la variable.
 
 ## Dato importante
 Se desconoce qué sistema llamaba antes a `from-bot` (el bot viejo no está en estos repositorios). Al conectar el nuevo bot, **confirmar que el viejo ya no lo llama** para no duplicar.

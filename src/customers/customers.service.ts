@@ -219,39 +219,76 @@ export class CustomersService {
 
   // ─── Google sync privados ──────────────────────────────────────────
 
+  /** Clientes cuyo contacto de Google se está creando ahora (evita duplicados por mensajes simultáneos). */
+  private readonly googleEnCurso = new Set<number>();
+
+  /**
+   * Garantiza que el cliente tenga su contacto en Google. Idempotente y a prueba de fallos:
+   *  - si ya tiene `googleContactId` no hace nada (nunca duplica);
+   *  - guarda el id apenas Google crea el contacto (antes de agregarlo al grupo), así un
+   *    fallo posterior no genera un segundo contacto al reintentar;
+   *  - reintenta 3 veces con espera y deja el error en el log (antes se tragaba en silencio).
+   * Si aun así falla, el próximo mensaje del cliente lo vuelve a intentar (ver createFromBot).
+   */
   private async syncCreateToGoogle(
-    customer: {
-      id: number;
-      name: string;
-      contact: string;
-      notes?: string | null;
-    },
+    customer: { id: number },
     companyId: number,
   ) {
-    const ctx = await this.getGoogleContext(companyId);
-    if (!ctx) return;
+    if (this.googleEnCurso.has(customer.id)) return;
+    this.googleEnCurso.add(customer.id);
+    try {
+      let ultimo: any;
+      for (let intento = 1; intento <= 3; intento++) {
+        try {
+          const ctx = await this.getGoogleContext(companyId);
+          if (!ctx) return; // empresa sin Google conectado: no aplica
 
-    const resourceName = await this.googleContacts.createContact(
-      ctx.accessToken,
-      {
-        name: customer.name,
-        phone: customer.contact,
-        notes: customer.notes ?? undefined,
-      },
-    );
+          const c = await this.prisma.customer.findFirst({
+            where: { id: customer.id, companyId },
+            select: {
+              name: true,
+              contact: true,
+              notes: true,
+              googleContactId: true,
+            },
+          });
+          if (!c) return;
 
-    if (ctx.groupResourceName) {
-      await this.googleContacts.addContactToGroup(
-        ctx.accessToken,
-        ctx.groupResourceName,
-        resourceName,
+          let resourceName = c.googleContactId;
+          if (!resourceName) {
+            resourceName = await this.googleContacts.createContact(
+              ctx.accessToken,
+              {
+                name: c.name,
+                phone: c.contact,
+                notes: c.notes ?? undefined,
+              },
+            );
+            await this.prisma.customer.update({
+              where: { id: customer.id },
+              data: { googleContactId: resourceName },
+            });
+          }
+          if (ctx.groupResourceName) {
+            await this.googleContacts.addContactToGroup(
+              ctx.accessToken,
+              ctx.groupResourceName,
+              resourceName,
+            );
+          }
+          return;
+        } catch (e: any) {
+          ultimo = e;
+          if (intento < 3)
+            await new Promise((r) => setTimeout(r, 1000 * intento));
+        }
+      }
+      console.error(
+        `❌ Google: no se pudo crear el contacto del cliente ${customer.id}: ${ultimo?.message ?? ultimo}`,
       );
+    } finally {
+      this.googleEnCurso.delete(customer.id);
     }
-
-    await this.prisma.customer.update({
-      where: { id: customer.id },
-      data: { googleContactId: resourceName },
-    });
   }
 
   private async syncUpdateToGoogle(
@@ -424,6 +461,11 @@ export class CustomersService {
       return { ok: false, reason: 'invalid_phone' };
     }
     const whatsappName = dto.name?.trim().slice(0, 120) || null;
+    // Hora del mensaje: nunca en el futuro (reloj raro / dato malo)
+    const ahora = new Date();
+    const parsed = dto.at ? new Date(dto.at) : null;
+    const at =
+      parsed && !isNaN(+parsed) && parsed <= ahora ? parsed : ahora;
 
     // Camino rápido (el habitual: el cliente ya existe), TODO en una sola consulta:
     // descarta proveedores, lo busca por los últimos 9 dígitos, marca su último contacto y
@@ -433,12 +475,17 @@ export class CustomersService {
       companyId,
       key,
       whatsappName,
+      at,
     );
     if (ya.supplier) {
       console.log(`🚫 Proveedor ignorado en from-bot: [${phone}]`);
       return { ok: false, reason: 'supplier' };
     }
     if (ya.id) {
+      // Si su contacto de Google nunca se creó (falló antes), se reintenta ahora
+      if (!ya.googleContactId) {
+        this.syncCreateToGoogle({ id: ya.id }, companyId).catch(() => null);
+      }
       return {
         ok: true,
         created: false,
@@ -448,7 +495,7 @@ export class CustomersService {
     }
 
     return this.enqueueBot(companyId, () =>
-      this.createFromBotTurn(companyId, phone, key, whatsappName),
+      this.createFromBotTurn(companyId, phone, key, whatsappName, at),
     );
   }
 
@@ -461,12 +508,14 @@ export class CustomersService {
     companyId: number,
     key: string,
     whatsappName: string | null,
+    at: Date,
   ) {
     const rows = await db.$queryRaw<
       {
         supplier: number;
         id: number | null;
         name: string | null;
+        googleContactId: string | null;
         nameChanged: boolean | null;
       }[]
     >`
@@ -474,23 +523,32 @@ export class CustomersService {
         SELECT 1 FROM suppliers
          WHERE company_id = ${companyId} AND contact LIKE ${`%${key}%`} LIMIT 1),
       ex AS (
-        SELECT id, whatsapp_name FROM customers
+        SELECT id, whatsapp_name, google_contact_id FROM customers
          WHERE company_id = ${companyId} AND contact LIKE ${`%${key}`}
            AND NOT EXISTS (SELECT 1 FROM sup)
          ORDER BY id LIMIT 1),
       up AS (
         UPDATE customers c SET
-          last_contact_at = now(),
+          last_contact_at = GREATEST(COALESCE(c.last_contact_at, ${at}::timestamptz), ${at}::timestamptz),
           whatsapp_name = COALESCE(${whatsappName}::text, c.whatsapp_name),
           updated_at = CASE WHEN ${whatsappName}::text IS NOT NULL
                              AND ${whatsappName}::text IS DISTINCT FROM c.whatsapp_name
                             THEN now() ELSE c.updated_at END
           FROM ex WHERE c.id = ex.id
-        RETURNING c.id, c.name, (ex.whatsapp_name IS DISTINCT FROM c.whatsapp_name) AS name_changed)
+        RETURNING c.id, c.name, c.google_contact_id, (ex.whatsapp_name IS DISTINCT FROM c.whatsapp_name) AS name_changed)
       SELECT (SELECT COUNT(*) FROM sup)::int AS supplier,
              (SELECT id FROM up) AS id, (SELECT name FROM up) AS name,
+             (SELECT google_contact_id FROM up) AS "googleContactId",
              (SELECT name_changed FROM up) AS "nameChanged"`;
-    return rows[0] ?? { supplier: 0, id: null, name: null, nameChanged: null };
+    return (
+      rows[0] ?? {
+        supplier: 0,
+        id: null,
+        name: null,
+        googleContactId: null,
+        nameChanged: null,
+      }
+    );
   }
 
   /** Un turno de la cola: numerar y crear dentro de una transacción con candado. */
@@ -499,6 +557,7 @@ export class CustomersService {
     phone: string,
     key: string,
     whatsappName: string | null,
+    at: Date,
   ) {
     const MAX_INTENTOS = 3;
     for (let intento = 1; ; intento++) {
@@ -514,6 +573,7 @@ export class CustomersService {
               companyId,
               key,
               whatsappName,
+              at,
             );
             if (existing.id) {
               return {
@@ -533,7 +593,7 @@ export class CustomersService {
                 contact: phone,
                 whatsappName,
                 origin: 'BOT', // lo creó el bot al escribir por WhatsApp
-                lastContactAt: new Date(), // acaba de escribir
+                lastContactAt: at, // cuándo escribió
               },
               select: { ...CUSTOMER_SELECT, id: true },
             });
