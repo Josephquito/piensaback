@@ -74,7 +74,6 @@ Total comprado, total reembolsado, crédito pendiente, consumo neto, saldo, tran
 ### D. Datos relacionados
 - **Ventas** (`streaming_sales`): plataforma, perfil y cuenta (con copia congelada del correo/perfil), precio, costo, días asignados, fechas de venta y corte, estado, días pausados, crédito.
 - **Kardex**: movimientos y traslados de perfil ligados a sus ventas.
-- **Campañas** (`CampaignContact`): a qué campañas fue agregado y su estado de envío.
 - **Google Contacts**: sincronización de nombre/teléfono.
 
 ### E. Datos del lado WhatsApp (base del agente, no se copian al sistema)

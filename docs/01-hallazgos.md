@@ -25,7 +25,7 @@ Cifras: empresa 2 "Jotavix", datos reales al 2026-12-16 (solo lectura).
 
 **K-04 · ALTO · Condiciones de carrera.** `registerIn/Out/AdjustOut` leen `stock/avgCost`, calculan en JS y escriben, sin bloqueo (`SELECT … FOR UPDATE`) ni incrementos atómicos. Dos ventas simultáneas de la misma plataforma pueden perder una actualización de stock. *(Riesgo mayor al subir de 1 a varios usuarios.)*
 
-**K-05 · ALTO · Compra y renovación de cuenta cuentan distinto.** `create` registra `perfiles × díasRestantes`; `renew` registra `perfiles × durationDays` completos y **no da de baja** los días que le quedaban a la cuenta antes. Renovar antes de vencer duplica inventario.
+**K-05 · ALTO · [corregido en cuentas, 2026-12-20] Compra y renovación de cuenta cuentan distinto.** `create` registra `perfiles × díasRestantes`; `renew` registra `perfiles × durationDays` completos y **no da de baja** los días que le quedaban a la cuenta antes. Renovar antes de vencer duplica inventario.
 
 **K-06 · MEDIO · Costo 0 al entrar con stock ≤ 0.** En `registerIn`, si `newStock <= 0` el promedio se fija en 0; las ventas que vengan después salen a costo 0.
 
@@ -69,13 +69,13 @@ Cifras: empresa 2 "Jotavix", datos reales al 2026-12-16 (solo lectura).
 
 **A-01 · ALTO · Snapshot desactualizado.** `replaceCredentials` y `replaceFromInventory` no actualizan `accountEmailSnapshot` de las ventas. *Evidencia:* 584 ventas con email distinto al de la cuenta actual.
 
-**A-02 · ALTO · El reemplazo de cuenta no refleja la práctica real.** Los casos reales son cuatro (reposición gratis, reembolso, pérdida sin garantía, compra de otra cuenta; ver modelo §2.2) y **en la práctica no se usa ninguna función**: se elimina la cuenta caída y se registra la nueva como compra, sin registrar la pérdida ni el motivo ni el reembolso. El código tiene tres rutas: `CREDENTIALS` (solo cambia credenciales; no extiende días), `PAID` (resta saldo al proveedor y registra un nuevo costo), `FROM_INVENTORY` (mueve ventas a otra cuenta). No existe "cambio gratis con X días nuevos". Solo hay 21 reemplazos registrados (todos `CREDENTIALS`, sin ninguna nota), mientras hay 1.055 traslados.
+**A-02 · ALTO · *(CORREGIDO 2026-12-22: solo queda el reemplazo de credenciales; "con costo" y "desde inventario" se eliminaron y pasan al módulo de perfiles)* El reemplazo de cuenta no refleja la práctica real.** Los casos reales son cuatro (reposición gratis, reembolso, pérdida sin garantía, compra de otra cuenta; ver modelo §2.2) y **en la práctica no se usa ninguna función**: se elimina la cuenta caída y se registra la nueva como compra, sin registrar la pérdida ni el motivo ni el reembolso. El código tiene tres rutas: `CREDENTIALS` (solo cambia credenciales; no extiende días), `PAID` (resta saldo al proveedor y registra un nuevo costo), `FROM_INVENTORY` (mueve ventas a otra cuenta). No existe "cambio gratis con X días nuevos". Solo hay 21 reemplazos registrados (todos `CREDENTIALS`, sin ninguna nota), mientras hay 1.055 traslados.
 
 **A-03 · ALTO · `replaceFromInventory` solo migra ventas `ACTIVE`.** Las `PAUSED`/`EXPIRED` quedan apuntando a la cuenta inactiva y su perfil queda `BLOCKED`. El kardex se ajusta con fórmulas que no cuadran con lo movido.
 
-**A-04 · MEDIO · Renovar una cuenta aún vigente** reinicia el corte desde la nueva fecha (se pierden los días que quedaban) y no da de baja su stock (ver K-05).
+**A-04 · MEDIO · [corregido 2026-12-20] Renovar una cuenta aún vigente** reinicia el corte desde la nueva fecha (se pierden los días que quedaban) y no da de baja su stock (ver K-05).
 
-**A-05 · MEDIO · Cuenta eliminada se "recicla"** con el mismo `id` al recomprarla; se mezcla historial y snapshots, y existe el parche de renombrar emails a `__deleted_<id>__…`.
+**A-05 · ~~MEDIO~~ · DECIDIDO Y RESUELTO (2026-12-19) — el reciclaje se mantiene, con trazabilidad** (`account_reactivation_history`, bloqueo si hay ventas vigentes). Descripción original: Cuenta eliminada se "recicla" con el mismo `id` al recomprarla; se mezcla historial y snapshots, y existe el parche de renombrar emails a `__deleted_<id>__…`.
 
 **A-06 · MEDIO · `addProfile` cambia el costo diario por perfil** de la cuenta (el divisor sube) pero no el de ventas ya hechas ni el kardex coherentemente.
 
@@ -83,7 +83,7 @@ Cifras: empresa 2 "Jotavix", datos reales al 2026-12-16 (solo lectura).
 
 **A-08 · MEDIO · `findAll` de cuentas** limita a 100 por defecto; la empresa tiene 1.461.
 
-**A-09 · BAJO · Validar que `cutoffDate` del DTO** (en `create`) concuerde con `purchaseDate + durationDays`; hoy se acepta cualquiera.
+**A-09 · ~~BAJO~~ · RESUELTO (2026-12-19) — el back calcula el corte y ya no recibe `cutoffDate`.** Original: Validar que `cutoffDate` del DTO (en `create`) concuerde con `purchaseDate + durationDays`; hoy se acepta cualquiera.
 
 ---
 ## C — Clientes y saldos
@@ -132,7 +132,7 @@ Cifras: empresa 2 "Jotavix", datos reales al 2026-12-16 (solo lectura).
 
 **S-07 · ALTO · No existe bitácora.** El dueño exige que todo deje rastro (qué, quién, cuándo, antes/después) y que se pueda deducir un reemplazo o traslado aunque no se usen los métodos oficiales. Hoy solo hay `replacedByUserId` en reemplazos; ventas, traslados, pausas, cierres y borrados de cuentas no dejan registro, y `CLOSED` no guarda motivo (V-05).
 
-**S-08 · BAJO · `adjustBalance` de proveedor** usa `Number` (coma flotante) en lugar de `Decimal`.
+**S-08 · ~~BAJO~~ · RESUELTO (2026-12-19) — `adjustBalance` de proveedor** (el saldo de proveedor se eliminó por completo) usaba `Number` (coma flotante) en lugar de `Decimal`.
 
 ---
 ## Datos huérfanos / incompletos (para limpiar después)

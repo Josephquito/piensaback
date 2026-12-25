@@ -50,4 +50,4 @@ Cada petición revalidaba al usuario **dos veces** (el guard global y el `@UseGu
 ## 6. Pendiente / notas
 - Neon puede **suspender** la base tras inactividad: la primera petición después puede tardar 1–3 s. No es un problema del código (considerar desactivar el autosuspend o un ping).
 - Usar el pooler de conexiones de Neon (`-pooler` en la URL) en producción si hay varias instancias.
-- Pendiente aplicar esta receta a: cuentas, ventas, kardex, campañas, reportes. Los guards ya benefician a **todos** los módulos.
+- Aplicada a: clientes, plataformas, proveedores, la lista de cuentas (1.276 → ~185 ms y 1,16 MB → 29 KB de JSON por carga, paginando en el servidor) la edición de cuentas (`update`: datos sueltos 5–8 → 2 viajes, ~1,3 s → ~0,33 s) y la compra de cuentas (`create`: 13→9 viajes, 1985→1377 ms; reciclar 14→11, 2193→1649 ms; lo que queda es sobre todo kardex) (listar con estadísticas por `LEFT JOIN LATERAL`; editar 3→1 y eliminar 2→1 viajes; listado paginado + `options` liviano). Pendiente: cuentas, ventas, kardex, reportes. Los guards ya benefician a **todos** los módulos.
