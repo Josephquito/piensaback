@@ -57,22 +57,7 @@ enum PermissionResource {
 /// Cómo se creó el cliente (lo detecta el sistema, no se elige)
 enum CustomerOrigin {
   MANUAL // creado a mano en la intranet
-  BOT    // creado automáticamente por el bot al escribir por WhatsApp
-}
-
-enum CampaignStatus {
-  DRAFT
-  RUNNING
-  COMPLETED
-}
-
-enum CampaignContactStatus {
-  PENDING
-  SENT
-  RESPONDED
-  PURCHASED
-  FAILED
-  IGNORED
+  BOT // creado automáticamente por el bot al escribir por WhatsApp
 }
 
 enum StreamingAccountStatus {
@@ -108,26 +93,18 @@ enum KardexType {
 }
 
 enum KardexRefType {
-  ACCOUNT_PURCHASE        // IN al crear cuenta
-  PROFILE_SALE            // OUT al vender perfil
-  ACCOUNT_INACTIVATION    // ADJUST OUT al inactivar cuenta
-  PROFILE_ADJUST          // IN/ADJUST por cambio de profilesTotal
-  ACCOUNT_RENEWAL         // IN al renovar cuenta (nuevos días)
-  ACCOUNT_REPLACEMENT     // ADJUST_OUT cierre cuenta A + IN cuenta B
-  COST_CORRECTION         // ADJUST al corregir totalCost retroactivo
-  PROFILE_TRANSFER    // ← nuevo: traslado de cliente entre cuentas
+  ACCOUNT_PURCHASE // IN al crear cuenta
+  PROFILE_SALE // OUT al vender perfil
+  ACCOUNT_INACTIVATION // ADJUST OUT al inactivar cuenta
+  PROFILE_ADJUST // IN/ADJUST por cambio de profilesTotal
+  ACCOUNT_RENEWAL // IN al renovar cuenta (nuevos días)
+  ACCOUNT_REPLACEMENT // ADJUST_OUT cierre cuenta A + IN cuenta B
+  COST_CORRECTION // ADJUST al corregir totalCost retroactivo
+  PROFILE_TRANSFER // ← nuevo: traslado de cliente entre cuentas
   MANUAL_ADJUST
   ACCOUNT_REACTIVATION
   ACCOUNT_DELETION
   ACCOUNT_UPDATE
-}
-
-enum CampaignSegment {
-  ALL
-  HOT
-  WARM
-  COLD
-  PROSPECT
 }
 
 enum ReplacementType {
@@ -148,9 +125,9 @@ model User {
   nombre       String
   status       UserStatus @default(ACTIVE)
 
-  role         BaseRole   @default(EMPLOYEE) @map("base_role")
+  role BaseRole @default(EMPLOYEE) @map("base_role")
 
-  permissions  UserPermission[]
+  permissions UserPermission[]
 
   createdByUserId Int?   @map("created_by_user_id")
   createdBy       User?  @relation("UserCreator", fields: [createdByUserId], references: [id], onDelete: SetNull)
@@ -160,13 +137,12 @@ model User {
   cascadeInactivatedBy       User?  @relation("UserCascadeInactivator", fields: [cascadeInactivatedByUserId], references: [id], onDelete: SetNull)
   cascadeInactivatedUsers    User[] @relation("UserCascadeInactivator")
 
-  companies    Company[]     @relation("CompanyOwner")
-  memberships  CompanyUser[]
+  companies          Company[]                   @relation("CompanyOwner")
+  memberships        CompanyUser[]
   replacementHistory AccountReplacementHistory[]
 
-
   createdAt DateTime @default(now()) @map("created_at")
-  updatedAt DateTime @updatedAt      @map("updated_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
 
   @@index([createdByUserId])
   @@index([role])
@@ -181,36 +157,35 @@ model Company {
   phone       String
   status      CompanyStatus @default(ACTIVE)
 
-  googleRefreshToken        String?  @map("google_refresh_token")
-  googleConnected           Boolean  @default(false) @map("google_connected")
-  googleGroupCustomers      String?  @map("google_group_customers")   // resourceName del grupo
-  googleGroupSuppliers      String?  @map("google_group_suppliers")   // resourceName del grupo
-
+  googleRefreshToken   String? @map("google_refresh_token")
+  googleConnected      Boolean @default(false) @map("google_connected")
+  googleGroupCustomers String? @map("google_group_customers") // resourceName del grupo
+  googleGroupSuppliers String? @map("google_group_suppliers") // resourceName del grupo
 
   owner User @relation("CompanyOwner", fields: [ownerUserId], references: [id], onDelete: Restrict)
 
-  users      CompanyUser[]
-  suppliers  Supplier[]
-  customers  Customer[]
-  campaigns Campaign[]
+  users     CompanyUser[]
+  suppliers Supplier[]
+  customers Customer[]
 
-
-  streamingAccounts  StreamingAccount[]
-  streamingSales     StreamingSale[]
-  costItems          CostItem[]
-  kardexMovements    KardexMovement[]
-  streamingPlatforms StreamingPlatform[]
-  profileLabels      ProfileLabel[]
-  accountReplacementHistories AccountReplacementHistory[]
+  streamingAccounts            StreamingAccount[]
+  streamingSales               StreamingSale[]
+  costItems                    CostItem[]
+  kardexMovements              KardexMovement[]
+  streamingPlatforms           StreamingPlatform[]
+  profileLabels                ProfileLabel[]
+  accountReplacementHistories  AccountReplacementHistory[]
+  accountReactivationHistories AccountReactivationHistory[]
+  accountRenewals              AccountRenewal[]
 
   createdAt DateTime @default(now()) @map("created_at")
-  updatedAt DateTime @updatedAt      @map("updated_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
 
   @@index([ownerUserId])
   @@index([status])
   @@map("companies")
-  
 }
+
 model CompanyUser {
   id        Int               @id @default(autoincrement())
   companyId Int               @map("company_id")
@@ -218,7 +193,7 @@ model CompanyUser {
   status    CompanyUserStatus @default(ACTIVE)
 
   createdAt DateTime @default(now()) @map("created_at")
-  updatedAt DateTime @updatedAt      @map("updated_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
 
   company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
   user    User    @relation(fields: [userId], references: [id], onDelete: Cascade)
@@ -234,7 +209,7 @@ model Permission {
 
   resource PermissionResource
   action   PermissionAction
-  key      String @unique
+  key      String             @unique
 
   group    String?
   label    String?
@@ -242,7 +217,7 @@ model Permission {
   isSystem Boolean @default(false)
 
   createdAt DateTime @default(now()) @map("created_at")
-  updatedAt DateTime @updatedAt      @map("updated_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
 
   users UserPermission[]
 
@@ -268,74 +243,74 @@ model Supplier {
   name      String
   contact   String
   notes     String?
-  balance   Decimal @db.Decimal(12, 4) @default(0)
 
   googleContactId String? @map("google_contact_id")
 
-  company  Company            @relation(fields: [companyId], references: [id], onDelete: Cascade)
-  accounts StreamingAccount[]
-  replacementHistory AccountReplacementHistory[]
-
+  company                 Company                      @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  accounts                StreamingAccount[]
+  replacementHistory      AccountReplacementHistory[]
+  reactivationsAsPrevious AccountReactivationHistory[] @relation("ReactivationPreviousSupplier")
+  reactivationsAsNew      AccountReactivationHistory[] @relation("ReactivationNewSupplier")
+  renewals                AccountRenewal[]
 
   createdAt DateTime @default(now()) @map("created_at")
-  updatedAt DateTime @updatedAt      @map("updated_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
 
-  @@index([companyId])
   @@unique([companyId, name])
+  @@index([companyId])
   @@map("suppliers")
 }
 
 model Customer {
-  id           Int             @id @default(autoincrement())
-  companyId    Int             @map("company_id")
-  name         String
-  contact      String
-  origin       CustomerOrigin  @default(MANUAL)
+  id               Int            @id @default(autoincrement())
+  companyId        Int            @map("company_id")
+  name             String
+  contact          String
+  origin           CustomerOrigin @default(MANUAL)
   /// Origen que se elegía a mano antes (FACEBOOK, INSTAGRAM, CONOCIDO…). Solo histórico, ya no se edita.
-  legacySource     String?     @map("legacy_source")
-  legacySourceNote String?     @map("legacy_source_note")
-  notes        String?
+  legacySource     String?        @map("legacy_source")
+  legacySourceNote String?        @map("legacy_source_note")
+  notes            String?
   /// Nombre del perfil de WhatsApp (opcional; el nombre del sistema sigue siendo "Cliente N")
-  whatsappName String?         @map("whatsapp_name")
-  balance      Decimal?  @db.Decimal(12, 2)
-  lastPurchaseAt DateTime?     @map("last_purchase_at")
+  whatsappName     String?        @map("whatsapp_name")
+  balance          Decimal?       @db.Decimal(12, 2)
+  lastPurchaseAt   DateTime?      @map("last_purchase_at")
   /// Última vez que el cliente escribió por WhatsApp (lo actualiza el bot en cada mensaje)
-  lastContactAt  DateTime?     @map("last_contact_at")
+  lastContactAt    DateTime?      @map("last_contact_at")
 
   googleContactId String? @map("google_contact_id")
 
   company Company         @relation(fields: [companyId], references: [id], onDelete: Cascade)
   sales   StreamingSale[]
-  campaignContacts CampaignContact[]
-
 
   createdAt DateTime @default(now()) @map("created_at")
-  updatedAt DateTime @updatedAt      @map("updated_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
 
-  @@index([companyId])
   @@unique([companyId, name])
+  @@index([companyId])
   @@map("customers")
 }
+
 // =======================
 // STREAMING
 // =======================
 
 model StreamingPlatform {
-  id        Int      @id @default(autoincrement())
-  companyId Int      @map("company_id")
+  id        Int @id @default(autoincrement())
+  companyId Int @map("company_id")
 
-  name      String
-  active    Boolean  @default(true)
+  name   String
+  active Boolean @default(true)
 
-  company   Company  @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
 
   accounts       StreamingAccount[]
   costItems      CostItem[]
   streamingSales StreamingSale[]
-  profileLabels ProfileLabel[]
+  profileLabels  ProfileLabel[]
 
   createdAt DateTime @default(now()) @map("created_at")
-  updatedAt DateTime @updatedAt      @map("updated_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
 
   @@unique([companyId, name])
   @@index([companyId])
@@ -343,36 +318,39 @@ model StreamingPlatform {
 }
 
 model StreamingAccount {
-  id         Int      @id @default(autoincrement())
-  companyId  Int      @map("company_id")
-  platformId Int      @map("platform_id")
-  supplierId Int      @map("supplier_id")
+  id         Int @id @default(autoincrement())
+  companyId  Int @map("company_id")
+  platformId Int @map("platform_id")
+  supplierId Int @map("supplier_id")
 
   email         String
   password      String
   profilesTotal Int    @map("profiles_total")
-  durationDays  Int    @map("duration_days")    // ← nuevo: días reales de la cuenta
+  durationDays  Int    @map("duration_days") // ← nuevo: días reales de la cuenta
 
   purchaseDate DateTime @map("purchase_date")
   cutoffDate   DateTime @map("cutoff_date")
 
-  totalCost Decimal @db.Decimal(12, 4) @map("total_cost")
+  totalCost Decimal                @map("total_cost") @db.Decimal(12, 4)
   notes     String?
   status    StreamingAccountStatus @default(ACTIVE)
 
-  company  Company           @relation(fields: [companyId], references: [id], onDelete: Cascade)
-  platform StreamingPlatform @relation(fields: [platformId], references: [id], onDelete: Restrict)
-  supplier Supplier          @relation(fields: [supplierId], references: [id], onDelete: Restrict)
-  replacementHistory     AccountReplacementHistory[] @relation("AccountHistory")
-asReplacementAccount   AccountReplacementHistory[] @relation("ReplacementAccount")
-
+  company              Company                      @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  platform             StreamingPlatform            @relation(fields: [platformId], references: [id], onDelete: Restrict)
+  supplier             Supplier                     @relation(fields: [supplierId], references: [id], onDelete: Restrict)
+  replacementHistory   AccountReplacementHistory[]  @relation("AccountHistory")
+  reactivationHistory  AccountReactivationHistory[]
+  renewals             AccountRenewal[]
+  asReplacementAccount AccountReplacementHistory[]  @relation("ReplacementAccount")
 
   profiles       AccountProfile[]
   kardexMoves    KardexMovement[]
   streamingSales StreamingSale[]
 
-  createdAt DateTime @default(now()) @map("created_at")
-  updatedAt DateTime @updatedAt      @map("updated_at")
+  /// Día en que se registró la compra (día del usuario): de ahí cuentan los días que entran al inventario
+  registeredOn DateTime @default(dbgenerated("CURRENT_DATE")) @map("registered_on") @db.Date
+  createdAt    DateTime @default(now()) @map("created_at")
+  updatedAt    DateTime @updatedAt @map("updated_at")
 
   @@unique([companyId, platformId, email])
   @@index([companyId])
@@ -380,14 +358,13 @@ asReplacementAccount   AccountReplacementHistory[] @relation("ReplacementAccount
   @@index([supplierId])
   @@index([status])
   @@index([companyId, status])
-
   @@map("streaming_accounts")
 }
 
 model AccountProfile {
-  id        Int                  @id @default(autoincrement())
-  accountId Int                  @map("account_id")
-  labelId   Int?                 @map("label_id")
+  id        Int  @id @default(autoincrement())
+  accountId Int  @map("account_id")
+  labelId   Int? @map("label_id")
 
   profileNo Int                  @map("profile_no")
   status    AccountProfileStatus @default(AVAILABLE)
@@ -397,7 +374,7 @@ model AccountProfile {
   sales   StreamingSale[]
 
   createdAt DateTime @default(now()) @map("created_at")
-  updatedAt DateTime @updatedAt      @map("updated_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
 
   @@unique([accountId, profileNo])
   @@index([accountId])
@@ -408,33 +385,33 @@ model AccountProfile {
 }
 
 model StreamingSale {
-  id         Int      @id @default(autoincrement())
-  companyId  Int      @map("company_id")
-  platformId Int      @map("platform_id")
-  accountId  Int?     @map("account_id")   // ← ahora opcional
-  profileId  Int?     @map("profile_id")   // ← ahora opcional
-  customerId Int      @map("customer_id")
+  id         Int  @id @default(autoincrement())
+  companyId  Int  @map("company_id")
+  platformId Int  @map("platform_id")
+  accountId  Int? @map("account_id") // ← ahora opcional
+  profileId  Int? @map("profile_id") // ← ahora opcional
+  customerId Int  @map("customer_id")
 
   // Snapshot — congela el estado real al crear/trasladar la venta
   accountEmailSnapshot String @map("account_email_snapshot")
   profileNoSnapshot    Int    @map("profile_no_snapshot")
 
-  salePrice    Decimal @db.Decimal(12, 4) @map("sale_price")
+  salePrice    Decimal  @map("sale_price") @db.Decimal(12, 4)
   saleDate     DateTime @map("sale_date")
   daysAssigned Int      @map("days_assigned")
   cutoffDate   DateTime @map("cutoff_date")
 
-  costAtSale Decimal @db.Decimal(12, 4) @map("cost_at_sale")
-  dailyCost  Decimal @db.Decimal(12, 4) @map("daily_cost")
+  costAtSale Decimal @map("cost_at_sale") @db.Decimal(12, 4)
+  dailyCost  Decimal @map("daily_cost") @db.Decimal(12, 4)
 
-  notes  String?
-  status SaleStatus @default(ACTIVE)
-  renewalStatus     RenewalMessageStatus  @default(NOT_APPLICABLE) @map("renewal_status")
-  pausedAt          DateTime?  @map("paused_at")
-  pausedDaysLeft    Int?       @map("paused_days_left")
+  notes          String?
+  status         SaleStatus           @default(ACTIVE)
+  renewalStatus  RenewalMessageStatus @default(NOT_APPLICABLE) @map("renewal_status")
+  pausedAt       DateTime?            @map("paused_at")
+  pausedDaysLeft Int?                 @map("paused_days_left")
 
-  creditAmount      Decimal?   @db.Decimal(12, 4) @map("credit_amount")
-  creditRefunded    Boolean    @default(false)     @map("credit_refunded")
+  creditAmount   Decimal? @map("credit_amount") @db.Decimal(12, 4)
+  creditRefunded Boolean  @default(false) @map("credit_refunded")
 
   company  Company           @relation(fields: [companyId], references: [id], onDelete: Cascade)
   platform StreamingPlatform @relation(fields: [platformId], references: [id], onDelete: Restrict)
@@ -445,7 +422,7 @@ model StreamingSale {
   kardexMoves KardexMovement[]
 
   createdAt DateTime @default(now()) @map("created_at")
-  updatedAt DateTime @updatedAt      @map("updated_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
 
   @@index([companyId])
   @@index([platformId])
@@ -472,7 +449,7 @@ model CostItem {
 
   unit    String  @default("PROFILE_DAY") // ← cambió de PROFILE a PROFILE_DAY
   stock   Int     @default(0)
-  avgCost Decimal @db.Decimal(12, 4) @map("avg_cost") // costo diario promedio por perfil
+  avgCost Decimal @map("avg_cost") @db.Decimal(12, 4) // costo diario promedio por perfil
 
   company  Company           @relation(fields: [companyId], references: [id], onDelete: Cascade)
   platform StreamingPlatform @relation(fields: [platformId], references: [id], onDelete: Restrict)
@@ -480,7 +457,7 @@ model CostItem {
   movements KardexMovement[]
 
   createdAt DateTime @default(now()) @map("created_at")
-  updatedAt DateTime @updatedAt      @map("updated_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
 
   @@unique([companyId, platformId])
   @@index([companyId])
@@ -496,12 +473,12 @@ model KardexMovement {
   type    KardexType
   refType KardexRefType @map("ref_type")
 
-  qty      Int
-  unitCost Decimal @db.Decimal(12, 4) @map("unit_cost") // costo diario por perfil
-  totalCost Decimal @db.Decimal(12, 4) @map("total_cost") // unitCost × qty (siempre qty=perfiles, no días)
+  qty       Int
+  unitCost  Decimal @map("unit_cost") @db.Decimal(12, 4) // costo diario por perfil
+  totalCost Decimal @map("total_cost") @db.Decimal(12, 4) // unitCost × qty (siempre qty=perfiles, no días)
 
   stockAfter   Int     @map("stock_after")
-  avgCostAfter Decimal @db.Decimal(12, 4) @map("avg_cost_after")
+  avgCostAfter Decimal @map("avg_cost_after") @db.Decimal(12, 4)
 
   accountId Int? @map("account_id")
   saleId    Int? @map("sale_id")
@@ -525,19 +502,19 @@ model KardexMovement {
 }
 
 model ProfileLabel {
-  id        Int     @id @default(autoincrement())
-  companyId Int     @map("company_id")
-  platformId Int    @map("platform_id")
+  id         Int @id @default(autoincrement())
+  companyId  Int @map("company_id")
+  platformId Int @map("platform_id")
 
-  name      String 
-  color     String 
-  
+  name  String
+  color String
+
   company  Company           @relation(fields: [companyId], references: [id], onDelete: Cascade)
   platform StreamingPlatform @relation(fields: [platformId], references: [id], onDelete: Cascade)
   profiles AccountProfile[]
 
   createdAt DateTime @default(now()) @map("created_at")
-  updatedAt DateTime @updatedAt      @map("updated_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
 
   @@unique([companyId, platformId, name])
   @@index([companyId])
@@ -545,81 +522,110 @@ model ProfileLabel {
   @@map("profile_labels")
 }
 
-model Campaign {
-  id        Int            @id @default(autoincrement())
-  companyId Int            @map("company_id")
-  name      String
-  message   String
-  imageUrl  String?        @map("image_url")
-  status    CampaignStatus @default(DRAFT)
-  segment   CampaignSegment?
-
-  company  Company           @relation(fields: [companyId], references: [id], onDelete: Cascade)
-  contacts CampaignContact[]
-
-  startedAt   DateTime? @map("started_at")
-  completedAt DateTime? @map("completed_at")
-
-  createdAt DateTime @default(now()) @map("created_at")
-  updatedAt DateTime @updatedAt      @map("updated_at")
-
-  @@index([companyId])
-  @@index([status])
-  @@map("campaigns")
-}
-
-model CampaignContact {
-  id         Int                   @id @default(autoincrement())
-  campaignId Int                   @map("campaign_id")
-  customerId Int                   @map("customer_id")
-
-  status           CampaignContactStatus @default(PENDING)
-  sentAt           DateTime?             @map("sent_at")
-  respondedAt      DateTime?             @map("responded_at")
-  purchasedAt      DateTime?             @map("purchased_at")
-  platformPurchased String?              @map("platform_purchased")
-  failReason       String?               @map("fail_reason")
-
-  campaign Campaign @relation(fields: [campaignId], references: [id], onDelete: Cascade)
-  customer Customer @relation(fields: [customerId], references: [id], onDelete: Cascade)
-
-  createdAt DateTime @default(now()) @map("created_at")
-  updatedAt DateTime @updatedAt      @map("updated_at")
-
-  @@unique([campaignId, customerId])
-  @@index([campaignId])
-  @@index([customerId])
-  @@index([status])
-  @@map("campaign_contacts")
-}
-
 model AccountReplacementHistory {
-  id          Int      @id @default(autoincrement())
-  companyId   Int      @map("company_id")
-  accountId   Int      @map("account_id")
+  id        Int @id @default(autoincrement())
+  companyId Int @map("company_id")
+  accountId Int @map("account_id")
 
-  replacementType       ReplacementType  @map("replacement_type")
+  replacementType ReplacementType @map("replacement_type")
 
-  oldEmail              String           @map("old_email")
-  oldPassword           String           @map("old_password")
-  oldCost               Decimal?         @db.Decimal(12,2) @map("old_cost")
-  oldCutoffDate         DateTime?        @map("old_cutoff_date")
-  oldSupplierId         Int?             @map("old_supplier_id")
+  oldEmail      String    @map("old_email")
+  oldPassword   String    @map("old_password")
+  oldCost       Decimal?  @map("old_cost") @db.Decimal(12, 2)
+  oldCutoffDate DateTime? @map("old_cutoff_date")
+  oldSupplierId Int?      @map("old_supplier_id")
 
-  replacementAccountId  Int?             @map("replacement_account_id")
+  replacementAccountId Int? @map("replacement_account_id")
 
-  note                  String?
-  replacedByUserId      Int?             @map("replaced_by_user_id")
-  replacedAt            DateTime         @default(now()) @map("replaced_at")
+  note             String?
+  replacedByUserId Int?     @map("replaced_by_user_id")
+  replacedAt       DateTime @default(now()) @map("replaced_at")
 
-  company             Company          @relation(fields: [companyId], references: [id], onDelete: Cascade)
-  account             StreamingAccount @relation("AccountHistory", fields: [accountId], references: [id], onDelete: Cascade)
-  oldSupplier         Supplier?        @relation(fields: [oldSupplierId], references: [id], onDelete: SetNull)
-  replacementAccount  StreamingAccount? @relation("ReplacementAccount", fields: [replacementAccountId], references: [id], onDelete: SetNull)
-  replacedByUser      User?            @relation(fields: [replacedByUserId], references: [id], onDelete: SetNull)
+  company            Company           @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  account            StreamingAccount  @relation("AccountHistory", fields: [accountId], references: [id], onDelete: Cascade)
+  oldSupplier        Supplier?         @relation(fields: [oldSupplierId], references: [id], onDelete: SetNull)
+  replacementAccount StreamingAccount? @relation("ReplacementAccount", fields: [replacementAccountId], references: [id], onDelete: SetNull)
+  replacedByUser     User?             @relation(fields: [replacedByUserId], references: [id], onDelete: SetNull)
 
   @@index([accountId])
   @@index([companyId])
   @@index([replacementType])
   @@map("account_replacement_history")
+}
+
+/// Cada vez que una cuenta ELIMINADA se vuelve a comprar (mismo email y plataforma) se **recicla**
+/// (mismo id) y aquí queda lo que tenía antes y lo que tiene ahora. Así no se pierde la compra anterior,
+/// que `streaming_accounts` sobrescribe.
+model AccountReactivationHistory {
+  id        Int @id @default(autoincrement())
+  companyId Int @map("company_id")
+  accountId Int @map("account_id")
+
+  reactivatedAt       DateTime  @default(now()) @map("reactivated_at")
+  reactivatedByUserId Int?      @map("reactivated_by_user_id")
+  /// Aproximado: la última modificación de la cuenta antes de reciclarla (la eliminación la actualiza).
+  deletedAt           DateTime? @map("deleted_at")
+
+  // Ciclo anterior (lo que tenía la cuenta eliminada)
+  previousSupplierId    Int?     @map("previous_supplier_id")
+  previousPurchaseDate  DateTime @map("previous_purchase_date")
+  previousCutoffDate    DateTime @map("previous_cutoff_date")
+  previousTotalCost     Decimal  @map("previous_total_cost") @db.Decimal(12, 4)
+  previousProfilesTotal Int      @map("previous_profiles_total")
+  previousDurationDays  Int      @map("previous_duration_days")
+
+  // Ciclo nuevo (la compra que la reactivó)
+  newSupplierId    Int?     @map("new_supplier_id")
+  newPurchaseDate  DateTime @map("new_purchase_date")
+  newCutoffDate    DateTime @map("new_cutoff_date")
+  newTotalCost     Decimal  @map("new_total_cost") @db.Decimal(12, 4)
+  newProfilesTotal Int      @map("new_profiles_total")
+  newDurationDays  Int      @map("new_duration_days")
+
+  company          Company          @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  account          StreamingAccount @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  previousSupplier Supplier?        @relation("ReactivationPreviousSupplier", fields: [previousSupplierId], references: [id], onDelete: SetNull)
+  newSupplier      Supplier?        @relation("ReactivationNewSupplier", fields: [newSupplierId], references: [id], onDelete: SetNull)
+
+  @@index([accountId])
+  @@index([companyId])
+  @@map("account_reactivation_history")
+}
+
+/// Renovaciones de una cuenta: cada una es "una compra más" (trazabilidad). La compra INICIAL sigue en
+/// los campos de la cuenta (purchaseDate, durationDays, totalCost); la renovación solo extiende `cutoffDate`.
+/// Las compras del proveedor = cuentas (compra inicial) + renovaciones. No toca el kardex.
+model AccountRenewal {
+  id         Int  @id @default(autoincrement())
+  companyId  Int  @map("company_id")
+  accountId  Int  @map("account_id")
+  /// Proveedor al que se le compró esta renovación (por defecto el de la cuenta)
+  supplierId Int? @map("supplier_id")
+
+  /// Cuándo se compró (para el historial del proveedor)
+  purchaseDate DateTime @map("purchase_date")
+  /// Desde cuándo corre lo comprado: el corte que tenía la cuenta, o la fecha de compra si ya estaba vencida
+  periodStart  DateTime @map("period_start")
+  /// Corte nuevo de la cuenta
+  periodEnd    DateTime @map("period_end")
+  /// Días realmente comprados (entre periodStart y periodEnd)
+  durationDays Int      @map("duration_days")
+  totalCost    Decimal  @map("total_cost") @db.Decimal(12, 4)
+
+  previousCutoffDate DateTime               @map("previous_cutoff_date")
+  previousStatus     StreamingAccountStatus @map("previous_status")
+  createdByUserId    Int?                   @map("created_by_user_id")
+  /// Se llena cuando la cuenta eliminada se recicla: deja de verse en la cuenta nueva, pero sigue contando en el proveedor
+  archivedAt         DateTime?              @map("archived_at")
+  registeredOn       DateTime               @default(dbgenerated("CURRENT_DATE")) @map("registered_on") @db.Date
+  createdAt          DateTime               @default(now()) @map("created_at")
+
+  company  Company          @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  account  StreamingAccount @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  supplier Supplier?        @relation(fields: [supplierId], references: [id], onDelete: SetNull)
+
+  @@index([accountId])
+  @@index([companyId])
+  @@index([supplierId])
+  @@map("account_renewals")
 }

@@ -11,7 +11,14 @@ import {
 } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import { KardexService } from '../kardex/kardex.service';
+import { postEntryDelta } from './account-entries.util';
 import { CreateStreamingAccountDto } from './dto/create-streaming-account.dto';
+import { parseDayUTC, resolvePeriod } from './account-period.util';
+import {
+  AccountFilter,
+  AccountQueryDto,
+  ProfileAlertFilter,
+} from './dto/account-query.dto';
 
 export const ACCOUNT_SELECT = {
   id: true,
@@ -27,7 +34,7 @@ export const ACCOUNT_SELECT = {
   createdAt: true,
   updatedAt: true,
   platform: { select: { id: true, name: true } },
-  supplier: { select: { id: true, name: true, balance: true } },
+  supplier: { select: { id: true, name: true } },
   profiles: {
     select: {
       id: true,
@@ -61,6 +68,21 @@ export const ACCOUNT_SELECT = {
     orderBy: { profileNo: 'asc' as const },
   },
 } as const;
+
+/** Escapa % _ \\ para usar texto del usuario dentro de ILIKE. */
+const escapeLike = (v: string) => v.replace(/[\\%_]/g, (m) => `\\${m}`);
+
+export const DUPLICATE_ACCOUNT_MSG =
+  'Ya existe una cuenta con ese correo/usuario en esta plataforma (activa, vencida o inactiva).';
+
+/** Columnas planas (una fila por perfil) para armar la cuenta con `assemble`. */
+const ACCOUNT_FLAT_COLS = Prisma.sql`
+  a.id, a.email, a.password, a.profiles_total AS "profilesTotal", a.duration_days AS "durationDays",
+  a.purchase_date AS "purchaseDate", a.cutoff_date AS "cutoffDate", a.total_cost::text AS "totalCost",
+  a.notes, a.status::text AS status, a.created_at AS "createdAt", a.updated_at AS "updatedAt",
+  pl.id AS "platformId", pl.name AS "platformName", su.id AS "supplierId", su.name AS "supplierName",
+  pr.id AS "profileId", pr.profile_no AS "profileNo", pr.status::text AS "profileStatus",
+  lb.id AS "labelId", lb.name AS "labelName", lb.color AS "labelColor"`;
 
 @Injectable()
 export class StreamingAccountsService {
@@ -147,189 +169,288 @@ export class StreamingAccountsService {
   }
 
   // =========================
-  // CREATE
+  // CREATE (compra de una cuenta)
   // =========================
-  async create(dto: CreateStreamingAccountDto, companyId: number, today: Date) {
-    const purchaseDate = this.parseDate(dto.purchaseDate, 'purchaseDate');
-    const cutoffDate = this.parseDate(dto.cutoffDate, 'cutoffDate');
+  /**
+   * Compra una cuenta. Qué hace, en una sola transacción:
+   *  1. Calcula el corte (compra + meses de calendario, o + días exactos) y los días reales.
+   *  2. Valida plataforma/proveedor de la empresa y busca una cuenta con el mismo email en la plataforma:
+   *     - existe y NO está eliminada → 400.
+   *     - existe y está ELIMINADA → se RECICLA (mismo id), dejando constancia en
+   *       `account_reactivation_history` (qué tenía antes y qué tiene ahora). Solo si no tiene
+   *       ventas vigentes (ACTIVE/PAUSED).
+   *     - no existe → se crea con sus perfiles `AVAILABLE`.
+   *  3. Kardex: entrada de `perfiles × díasRestantes` al costo diario (solo si quedan días).
+   * Ya NO toca saldos (el histórico de compras del proveedor se calcula desde las cuentas).
+   * Viajes a la base: 9 (nueva) / 11 (reciclada); unos 5 son del kardex (módulo aparte, aún sin tocar).
+   */
+  async create(
+    dto: CreateStreamingAccountDto,
+    companyId: number,
+    today: Date,
+    userId?: number,
+  ) {
+    const purchaseDate = parseDayUTC(dto.purchaseDate, 'purchaseDate');
+    const { cutoffDate, durationDays } = resolvePeriod(purchaseDate, dto);
     const totalCost = this.parseDecimal(dto.totalCost, 'totalCost');
-    const { profilesTotal, durationDays } = dto;
+    if (totalCost.greaterThanOrEqualTo(100_000_000)) {
+      throw new BadRequestException('totalCost es demasiado grande.');
+    }
+    const { profilesTotal, platformId, supplierId } = dto;
+    const email = dto.email.trim();
+    if (!email) throw new BadRequestException('Email/usuario requerido.');
+    const notes = dto.notes?.trim() || null;
     const dailyCost = this.calcDailyCost(
       totalCost,
       profilesTotal,
       durationDays,
     );
 
-    // Calcular días restantes y status inicial
+    // Estado inicial: vence hoy → ACTIVE; ya venció → EXPIRED
     const daysLeft = this.daysRemainingByDate(cutoffDate, today);
-    const isAlreadyExpired = this.isExpired(cutoffDate, today);
-    // daysLeft = 0 + isAlreadyExpired = false → vence hoy → ACTIVE
-    // daysLeft = 0 + isAlreadyExpired = true  → ya venció   → EXPIRED
-    const initialStatus = isAlreadyExpired
-      ? StreamingAccountStatus.EXPIRED
-      : StreamingAccountStatus.ACTIVE;
+    const initialStatus = this.isExpired(cutoffDate, today)
+      ? 'EXPIRED'
+      : 'ACTIVE';
 
-    return this.prisma.$transaction(async (tx) => {
-      // Validaciones dentro de la transacción para evitar race conditions
-      const platform = await tx.streamingPlatform.findFirst({
-        where: { id: dto.platformId, companyId },
-        select: { id: true },
-      });
-      if (!platform) throw new NotFoundException('Plataforma no accesible.');
+    try {
+      return await this.prisma.$transaction(
+        async (tx) => {
+          // 1) Un solo viaje: plataforma, proveedor y cuenta con ese email (si hay)
+          const [info] = await tx.$queryRaw<
+            {
+              platformName: string | null;
+              supplierName: string | null;
+              accountId: number | null;
+              status: string | null;
+              openSales: number;
+              profilesCount: number;
+              maxProfileNo: number;
+            }[]
+          >`
+          SELECT p.name AS "platformName", s.name AS "supplierName",
+                 a.id AS "accountId", a.status::text AS status,
+                 COALESCE((SELECT COUNT(*) FROM streaming_sales x
+                            WHERE x.account_id = a.id AND x.status IN ('ACTIVE','PAUSED')), 0)::int AS "openSales",
+                 COALESCE((SELECT COUNT(*) FROM account_profiles pr WHERE pr.account_id = a.id), 0)::int AS "profilesCount",
+                 COALESCE((SELECT MAX(pr.profile_no) FROM account_profiles pr WHERE pr.account_id = a.id), 0)::int AS "maxProfileNo"
+            FROM (SELECT 1) one
+            LEFT JOIN streaming_platforms p ON p.id = ${platformId} AND p.company_id = ${companyId}
+            LEFT JOIN suppliers s ON s.id = ${supplierId} AND s.company_id = ${companyId}
+            LEFT JOIN streaming_accounts a ON a.company_id = ${companyId}
+                  AND a.platform_id = ${platformId} AND a.email = ${email}`;
 
-      const supplier = await tx.supplier.findFirst({
-        where: { id: dto.supplierId, companyId },
-        select: { id: true },
-      });
-      if (!supplier) throw new NotFoundException('Proveedor no accesible.');
+          if (!info.platformName)
+            throw new NotFoundException('Plataforma no accesible.');
+          if (!info.supplierName)
+            throw new NotFoundException('Proveedor no accesible.');
+          if (info.accountId && info.status !== 'DELETED') {
+            throw new BadRequestException(DUPLICATE_ACCOUNT_MSG);
+          }
 
-      const deleted = await tx.streamingAccount.findFirst({
-        where: {
-          companyId,
-          platformId: dto.platformId,
-          email: dto.email.trim(),
-          status: StreamingAccountStatus.DELETED,
-        },
-        select: { id: true },
-      });
+          let accountId: number;
+          let result: ReturnType<StreamingAccountsService['assemble']>;
 
-      let accountId: number;
+          if (info.accountId) {
+            // ── RECICLAR una cuenta eliminada ──
+            accountId = info.accountId;
+            if (info.openSales > 0) {
+              throw new BadRequestException(
+                `No se puede reactivar: la cuenta eliminada tiene ${info.openSales} venta(s) vigente(s) sin cerrar.`,
+              );
+            }
 
-      if (deleted) {
-        await tx.streamingAccount.update({
-          where: { id: deleted.id },
-          data: {
-            supplierId: dto.supplierId,
-            password: dto.password,
-            profilesTotal,
-            durationDays,
-            purchaseDate,
-            cutoffDate,
-            totalCost,
-            notes: dto.notes ?? null,
-            status: initialStatus,
-          },
-        });
+            // Actualiza la cuenta y deja el historial (lo de antes + lo de ahora), todo en una sentencia.
+            // `FOR UPDATE` + `status = 'DELETED'` evitan que dos compras simultáneas la reciclen a la vez.
+            const recycled = await tx.$queryRaw<{ id: number }[]>`
+            WITH old AS (
+              SELECT id, supplier_id, purchase_date, cutoff_date, total_cost, profiles_total,
+                     duration_days, updated_at
+                FROM streaming_accounts
+               WHERE id = ${accountId} AND company_id = ${companyId} AND status = 'DELETED'
+               FOR UPDATE),
+            upd AS (
+              UPDATE streaming_accounts a
+                 SET supplier_id = ${supplierId}, password = ${dto.password},
+                     profiles_total = ${profilesTotal}, duration_days = ${durationDays},
+                     purchase_date = ${purchaseDate}, cutoff_date = ${cutoffDate},
+                     registered_on = ${today},
+                     total_cost = ${totalCost}, notes = ${notes}::text,
+                     status = ${initialStatus}::"StreamingAccountStatus", updated_at = now()
+                FROM old WHERE a.id = old.id
+              RETURNING a.id),
+            hist AS (
+              INSERT INTO account_reactivation_history
+                (company_id, account_id, reactivated_by_user_id, deleted_at,
+                 previous_supplier_id, previous_purchase_date, previous_cutoff_date,
+                 previous_total_cost, previous_profiles_total, previous_duration_days,
+                 new_supplier_id, new_purchase_date, new_cutoff_date,
+                 new_total_cost, new_profiles_total, new_duration_days)
+              SELECT ${companyId}, old.id, ${userId ?? null}::int, old.updated_at,
+                     old.supplier_id, old.purchase_date, old.cutoff_date,
+                     old.total_cost, old.profiles_total, old.duration_days,
+                     ${supplierId}, ${purchaseDate}, ${cutoffDate},
+                     ${totalCost}, ${profilesTotal}, ${durationDays}
+                FROM old),
+            arch AS (
+              UPDATE account_renewals SET archived_at = now()
+               WHERE account_id IN (SELECT id FROM old) AND archived_at IS NULL)
+            SELECT id FROM upd`;
+            if (recycled.length === 0) {
+              // otra compra simultánea ya la reactivó
+              throw new BadRequestException(DUPLICATE_ACCOUNT_MSG);
+            }
 
-        // Perfiles existentes de la cuenta reciclada
-        const currentProfiles = await tx.accountProfile.findMany({
-          where: { accountId: deleted.id },
-          select: { id: true, profileNo: true },
-        });
+            // Perfiles: se ajusta la cantidad y todos quedan libres
+            const diff = profilesTotal - info.profilesCount;
+            if (diff < 0) {
+              // menos perfiles que el ciclo anterior: se quitan los de mayor número
+              // (seguro: las ventas viejas guardan su snapshot; profile_id pasa a NULL)
+              await tx.$executeRaw`
+              DELETE FROM account_profiles
+               WHERE id IN (SELECT id FROM account_profiles WHERE account_id = ${accountId}
+                             ORDER BY profile_no DESC LIMIT ${-diff})`;
+            } else if (diff > 0) {
+              // más perfiles: se continúa la numeración para no chocar
+              await tx.$executeRaw`
+              INSERT INTO account_profiles (account_id, profile_no, status, updated_at)
+              SELECT ${accountId}, g, 'AVAILABLE', now()
+                FROM generate_series(${info.maxProfileNo + 1}::int, ${info.maxProfileNo + diff}::int) g`;
+            }
+            await tx.$executeRaw`
+            UPDATE account_profiles SET status = 'AVAILABLE', updated_at = now()
+             WHERE account_id = ${accountId} AND status <> 'AVAILABLE'`;
 
-        // Resetear todos a AVAILABLE — el remove() previo ya exigió
-        // que no hubiera ventas vigentes, así que estaban vacíos
-        // (solo pueden haber quedado BLOCKED si la cuenta estaba
-        // inactiva antes de eliminarse).
-        await tx.accountProfile.updateMany({
-          where: { accountId: deleted.id },
-          data: { status: 'AVAILABLE' as const },
-        });
+            const rows = await tx.$queryRaw<any[]>`
+            SELECT ${ACCOUNT_FLAT_COLS}
+              FROM streaming_accounts a
+              JOIN streaming_platforms pl ON pl.id = a.platform_id
+              JOIN suppliers su ON su.id = a.supplier_id
+              JOIN account_profiles pr ON pr.account_id = a.id
+              LEFT JOIN profile_labels lb ON lb.id = pr.label_id
+             WHERE a.id = ${accountId}
+             ORDER BY pr.profile_no`;
+            result = this.assemble(rows);
+          } else {
+            // ── CUENTA NUEVA: cuenta + perfiles en una sola sentencia ──
+            const rows = await tx.$queryRaw<any[]>`
+            WITH a AS (
+              INSERT INTO streaming_accounts
+                (company_id, platform_id, supplier_id, email, password, profiles_total,
+                 duration_days, purchase_date, cutoff_date, registered_on, total_cost, notes, status, updated_at)
+              VALUES (${companyId}, ${platformId}, ${supplierId}, ${email}, ${dto.password},
+                      ${profilesTotal}, ${durationDays}, ${purchaseDate}, ${cutoffDate}, ${today},
+                      ${totalCost}, ${notes}::text, ${initialStatus}::"StreamingAccountStatus", now())
+              RETURNING *),
+            pr AS (
+              INSERT INTO account_profiles (account_id, profile_no, status, updated_at)
+              SELECT a.id, g, 'AVAILABLE', now() FROM a, generate_series(1, ${profilesTotal}::int) g
+              RETURNING id, account_id, profile_no, status, label_id)
+            SELECT ${ACCOUNT_FLAT_COLS}
+              FROM a
+              JOIN pr ON pr.account_id = a.id
+              CROSS JOIN (SELECT ${info.platformName}::text AS name, ${platformId}::int AS id) pl
+              CROSS JOIN (SELECT ${info.supplierName}::text AS name, ${supplierId}::int AS id) su
+              LEFT JOIN profile_labels lb ON lb.id = pr.label_id
+             ORDER BY pr.profile_no`;
+            result = this.assemble(rows);
+            accountId = result.id;
+          }
 
-        const currentCount = currentProfiles.length;
-
-        if (profilesTotal > currentCount) {
-          // Este ciclo trae más perfiles que el anterior — agregar los
-          // que faltan, continuando la numeración para no chocar con
-          // profileNo existentes.
-          const maxNo =
-            currentProfiles.length > 0
-              ? Math.max(...currentProfiles.map((p) => p.profileNo))
-              : 0;
-
-          await tx.accountProfile.createMany({
-            data: Array.from(
-              { length: profilesTotal - currentCount },
-              (_, i) => ({
-                accountId: deleted.id,
-                profileNo: maxNo + i + 1,
-                status: 'AVAILABLE' as const,
-              }),
-            ),
-          });
-        } else if (profilesTotal < currentCount) {
-          // Este ciclo trae menos perfiles — borrar los sobrantes
-          // (los de mayor profileNo). Seguro gracias a onDelete: SetNull
-          // en StreamingSale.profile — el historial de ventas de esos
-          // perfiles queda intacto vía snapshot.
-          const toRemove = [...currentProfiles]
-            .sort((a, b) => b.profileNo - a.profileNo)
-            .slice(0, currentCount - profilesTotal);
-
-          await tx.accountProfile.deleteMany({
-            where: { id: { in: toRemove.map((p) => p.id) } },
-          });
-        }
-
-        accountId = deleted.id;
-      } else {
-        // Crear cuenta nueva
-        let account: { id: number };
-        try {
-          account = await tx.streamingAccount.create({
-            data: {
-              companyId,
-              platformId: dto.platformId,
-              supplierId: dto.supplierId,
-              email: dto.email.trim(),
-              password: dto.password,
-              profilesTotal,
-              durationDays,
-              purchaseDate,
-              cutoffDate,
-              totalCost,
-              notes: dto.notes ?? null,
-              status: initialStatus, // ← ACTIVE o EXPIRED según días restantes
-            },
-            select: { id: true },
-          });
-        } catch (e: any) {
-          if (e?.code === 'P2002')
-            throw new BadRequestException(
-              'Ya existe una cuenta activa con ese correo en esta plataforma.',
-            );
-          throw e;
-        }
-
-        await tx.accountProfile.createMany({
-          data: Array.from({ length: profilesTotal }, (_, i) => ({
-            accountId: account.id,
-            profileNo: i + 1,
-            status: 'AVAILABLE' as const,
-          })),
-        });
-
-        accountId = account.id;
-      }
-
-      // Común para ambos casos
-      await tx.supplier.update({
-        where: { id: dto.supplierId },
-        data: { balance: { decrement: totalCost } },
-      });
-
-      // Solo registrar kardex si hay días reales disponibles
-      // Si vence hoy (daysLeft=0) o ya venció (isAlreadyExpired),
-      // no hay días en inventario que registrar
-      if (daysLeft > 0) {
-        await this.kardex.registerIn(
-          {
+          // 3) Kardex: la compra entra con los días que le quedan hoy (ver account-entries.util)
+          await postEntryDelta(this.kardex, tx, {
             companyId,
-            platformId: dto.platformId,
-            qty: profilesTotal * daysLeft, // ← días reales disponibles
-            unitCost: dailyCost,
-            refType: KardexRefType.ACCOUNT_PURCHASE,
+            platformId,
             accountId,
-          },
-          tx,
-        );
-      }
+            refType: KardexRefType.ACCOUNT_PURCHASE,
+            before: [],
+            after: [
+              {
+                key: 'I',
+                profiles: profilesTotal,
+                start: purchaseDate,
+                end: cutoffDate,
+                days: durationDays,
+                cost: totalCost,
+                registeredOn: today,
+              },
+            ],
+          });
 
-      return tx.streamingAccount.findUnique({
-        where: { id: accountId },
-        select: ACCOUNT_SELECT,
-      });
-    });
+          return result;
+        },
+        // holgura ante picos de latencia de la base (por defecto serían 5 s)
+        { timeout: 15_000, maxWait: 10_000 },
+      );
+    } catch (e: any) {
+      // carrera: dos compras simultáneas del mismo email → la segunda choca con el único (23505)
+      if ((e?.meta?.code ?? e?.code) === '23505')
+        throw new BadRequestException(DUPLICATE_ACCOUNT_MSG);
+      throw e;
+    }
+  }
+
+  /** Arma la cuenta (misma forma que `ACCOUNT_SELECT`) a partir de filas planas: una por perfil. */
+  private assemble(rows: any[]) {
+    const r = rows[0];
+    return {
+      id: r.id as number,
+      email: r.email as string,
+      password: r.password as string,
+      profilesTotal: r.profilesTotal as number,
+      durationDays: r.durationDays as number,
+      purchaseDate: r.purchaseDate as Date,
+      cutoffDate: r.cutoffDate as Date,
+      totalCost: r.totalCost as string,
+      notes: (r.notes ?? null) as string | null,
+      status: r.status as StreamingAccountStatus,
+      createdAt: r.createdAt as Date,
+      updatedAt: r.updatedAt as Date,
+      platform: { id: r.platformId as number, name: r.platformName as string },
+      supplier: { id: r.supplierId as number, name: r.supplierName as string },
+      profiles: rows.map((x) => ({
+        id: x.profileId as number,
+        profileNo: x.profileNo as number,
+        status: x.profileStatus as string,
+        labelId: (x.labelId ?? null) as number | null,
+        label: x.labelId
+          ? {
+              id: x.labelId as number,
+              name: x.labelName as string,
+              color: x.labelColor as string,
+            }
+          : null,
+        sales: [] as any[], // una cuenta recién comprada/reactivada no tiene ventas vigentes
+      })),
+    };
+  }
+
+  /** Historial de reactivaciones de una cuenta (la más reciente primero). */
+  async reactivations(id: number, companyId: number) {
+    const [exists, rows] = await Promise.all([
+      this.prisma.$queryRaw<{ id: number }[]>`
+        SELECT id FROM streaming_accounts WHERE id = ${id} AND company_id = ${companyId}`,
+      this.prisma.$queryRaw<any[]>`
+        SELECT h.id, h.reactivated_at AS "reactivatedAt", h.reactivated_by_user_id AS "reactivatedByUserId",
+               h.deleted_at AS "deletedAt",
+               json_build_object('supplierId', h.previous_supplier_id, 'supplierName', ps.name,
+                 'purchaseDate', to_char(h.previous_purchase_date, 'YYYY-MM-DD'),
+                 'cutoffDate', to_char(h.previous_cutoff_date, 'YYYY-MM-DD'),
+                 'totalCost', h.previous_total_cost::text, 'profilesTotal', h.previous_profiles_total,
+                 'durationDays', h.previous_duration_days) AS previous,
+               json_build_object('supplierId', h.new_supplier_id, 'supplierName', ns.name,
+                 'purchaseDate', to_char(h.new_purchase_date, 'YYYY-MM-DD'),
+                 'cutoffDate', to_char(h.new_cutoff_date, 'YYYY-MM-DD'),
+                 'totalCost', h.new_total_cost::text, 'profilesTotal', h.new_profiles_total,
+                 'durationDays', h.new_duration_days) AS "current",
+               (h.new_purchase_date::date - h.previous_cutoff_date::date) AS "daysInactive"
+          FROM account_reactivation_history h
+          LEFT JOIN suppliers ps ON ps.id = h.previous_supplier_id
+          LEFT JOIN suppliers ns ON ns.id = h.new_supplier_id
+         WHERE h.account_id = ${id} AND h.company_id = ${companyId}
+         ORDER BY h.reactivated_at DESC, h.id DESC`,
+    ]);
+    if (!exists[0]) throw new NotFoundException('Cuenta no encontrada.');
+    return rows;
   }
 
   // =========================
@@ -347,6 +468,198 @@ export class StreamingAccountsService {
       orderBy: { createdAt: 'desc' },
       take: limit,
     });
+  }
+
+  /**
+   * Lista paginada para la tabla de cuentas (reemplaza cargar 1000 con todo anidado).
+   * Orden FIJO: creación ascendente (`id`). No hay orden por columnas (decisión de producto).
+   * Una sola consulta de página + una de conteo, EN PARALELO (≈1 viaje de espera).
+   * La página se elige primero (filtros + orden + LIMIT) y SOLO a esas filas se les arman los
+   * perfiles (con etiqueta y última venta vigente), así el costo no crece con el total de cuentas.
+   * `today` = "hoy" del usuario (X-User-Date): las alertas se cuentan desde ahí.
+   */
+  async findPage(companyId: number, query: AccountQueryDto, today: Date) {
+    const page = query.page ?? 1;
+    const limit = query.limit ?? 50;
+    const todayStr = today.toISOString().slice(0, 10);
+
+    // días que faltan para una fecha de corte (negativo = ya venció)
+    const daysLeft = (col: string) =>
+      Prisma.raw(`(${col}::date - '${todayStr}'::date)`);
+
+    const conds: Prisma.Sql[] = [
+      Prisma.sql`a.company_id = ${companyId}`,
+      Prisma.sql`a.status <> 'DELETED'`,
+    ];
+    if (query.platformId)
+      conds.push(Prisma.sql`a.platform_id = ${query.platformId}`);
+
+    const q = query.search?.trim();
+    if (q) {
+      const like = `%${escapeLike(q)}%`;
+      conds.push(Prisma.sql`(a.email ILIKE ${like} OR a.password ILIKE ${like}
+        OR a.status::text ILIKE ${like} OR pl.name ILIKE ${like} OR su.name ILIKE ${like})`);
+    }
+
+    // Filtro de la CUENTA (selección única; ver `AccountFilter`): estado + fecha de corte coherentes
+    const d = daysLeft('a.cutoff_date');
+    if (query.account === AccountFilter.ACTIVE)
+      conds.push(Prisma.sql`a.status = 'ACTIVE' AND ${d} >= 0`);
+    else if (query.account === AccountFilter.TODAY)
+      conds.push(Prisma.sql`a.status = 'ACTIVE' AND ${d} = 0`);
+    else if (query.account === AccountFilter.D1_3)
+      conds.push(Prisma.sql`a.status = 'ACTIVE' AND ${d} BETWEEN 1 AND 3`);
+    else if (query.account === AccountFilter.EXPIRED)
+      conds.push(
+        Prisma.sql`a.status <> 'INACTIVE' AND (a.status = 'EXPIRED' OR ${d} < 0)`,
+      );
+    else if (query.account === AccountFilter.INACTIVE)
+      conds.push(Prisma.sql`a.status = 'INACTIVE'`);
+
+    // Etiqueta: al menos un perfil con esa etiqueta
+    if (query.labelId)
+      conds.push(Prisma.sql`EXISTS (SELECT 1 FROM account_profiles p
+        WHERE p.account_id = a.id AND p.label_id = ${query.labelId})`);
+
+    // Alerta de PERFILES: al menos un perfil así (la venta vigente es la última ACTIVE/PAUSED/EXPIRED)
+    if (query.profileAlert === ProfileAlertFilter.AVAILABLE) {
+      conds.push(Prisma.sql`EXISTS (SELECT 1 FROM account_profiles p
+        WHERE p.account_id = a.id AND p.status = 'AVAILABLE')`);
+    } else if (query.profileAlert) {
+      const sd = daysLeft('ls.cutoff_date');
+      // "Pausados": la última venta del perfil está pausada (sin importar el estado del perfil).
+      // Los demás: perfil VENDIDO con venta vigente que NO esté pausada (una venta pausada tiene su
+      // corte congelado y en la tabla se ve azul; no cuenta como vencida ni por vencer).
+      const cond =
+        query.profileAlert === ProfileAlertFilter.PAUSED
+          ? Prisma.sql`ls.status = 'PAUSED'`
+          : Prisma.sql`p.status = 'SOLD' AND ls.status <> 'PAUSED' AND ${
+              query.profileAlert === ProfileAlertFilter.EXPIRED
+                ? Prisma.sql`${sd} < 0`
+                : query.profileAlert === ProfileAlertFilter.TODAY
+                  ? Prisma.sql`${sd} = 0`
+                  : Prisma.sql`${sd} BETWEEN 1 AND 3` // D1_3
+            }`;
+      conds.push(Prisma.sql`EXISTS (
+        SELECT 1 FROM account_profiles p
+          JOIN LATERAL (SELECT s.status, s.cutoff_date FROM streaming_sales s
+                         WHERE s.profile_id = p.id AND s.status IN ('ACTIVE','PAUSED','EXPIRED')
+                         ORDER BY s.created_at DESC LIMIT 1) ls ON true
+         WHERE p.account_id = a.id AND ${cond})`);
+    }
+
+    const where = Prisma.join(conds, ' AND ');
+    // Orden FIJO por creación ascendente (decisión de producto: la cuenta nueva va al final y
+    // nada se reordena al editar o vender). Sin orden configurable a propósito.
+    const orderBy = Prisma.sql`a.id ASC`;
+
+    const base = Prisma.sql`FROM streaming_accounts a
+        JOIN streaming_platforms pl ON pl.id = a.platform_id
+        JOIN suppliers su ON su.id = a.supplier_id
+       WHERE ${where}`;
+
+    const [rows, count] = await Promise.all([
+      this.prisma.$queryRaw<any[]>`
+        WITH page AS (
+          SELECT a.id, row_number() OVER (ORDER BY ${orderBy}) AS pos
+            ${base}
+           ORDER BY ${orderBy}
+           LIMIT ${limit} OFFSET ${(page - 1) * limit})
+        SELECT a.id, a.email, a.password, a.profiles_total AS "profilesTotal",
+               a.duration_days AS "durationDays", a.purchase_date AS "purchaseDate",
+               a.cutoff_date AS "cutoffDate", a.total_cost::text AS "totalCost", a.notes,
+               a.status::text AS status, a.created_at AS "createdAt", a.updated_at AS "updatedAt",
+               a.platform_id AS "platformId", pl.name AS "platformName",
+               a.supplier_id AS "supplierId", su.name AS "supplierName",
+               COALESCE(pr.profiles, '[]'::json) AS profiles
+          FROM page
+          JOIN streaming_accounts a ON a.id = page.id
+          JOIN streaming_platforms pl ON pl.id = a.platform_id
+          JOIN suppliers su ON su.id = a.supplier_id
+          LEFT JOIN LATERAL (
+            SELECT json_agg(json_build_object(
+                     'id', p.id, 'profileNo', p.profile_no, 'status', p.status::text,
+                     'labelId', p.label_id,
+                     'label', CASE WHEN lb.id IS NULL THEN NULL
+                                   ELSE json_build_object('id', lb.id, 'name', lb.name, 'color', lb.color) END,
+                     'sales', CASE WHEN ls.id IS NULL THEN '[]'::json
+                                   ELSE json_build_array(json_build_object(
+                                          'id', ls.id, 'status', ls.status::text,
+                                          'cutoffDate', to_char(ls.cutoff_date, 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'))) END
+                   ) ORDER BY p.profile_no) AS profiles
+              FROM account_profiles p
+              LEFT JOIN profile_labels lb ON lb.id = p.label_id
+              LEFT JOIN LATERAL (
+                SELECT s.id, s.status, s.cutoff_date FROM streaming_sales s
+                 WHERE s.profile_id = p.id AND s.status IN ('ACTIVE','PAUSED','EXPIRED')
+                 ORDER BY s.created_at DESC LIMIT 1) ls ON true
+             WHERE p.account_id = a.id) pr ON true
+         ORDER BY page.pos`,
+      this.prisma.$queryRaw<{ n: number }[]>`SELECT COUNT(*)::int AS n ${base}`,
+    ]);
+    const total = count[0]?.n ?? 0;
+
+    return {
+      data: rows.map((r) => ({
+        id: r.id as number,
+        email: r.email as string,
+        password: r.password as string,
+        profilesTotal: r.profilesTotal as number,
+        durationDays: r.durationDays as number,
+        purchaseDate: r.purchaseDate as Date,
+        cutoffDate: r.cutoffDate as Date,
+        totalCost: r.totalCost as string,
+        notes: (r.notes ?? null) as string | null,
+        status: r.status as StreamingAccountStatus,
+        createdAt: r.createdAt as Date,
+        updatedAt: r.updatedAt as Date,
+        platformId: r.platformId as number,
+        platform: {
+          id: r.platformId as number,
+          name: r.platformName as string,
+        },
+        supplier: {
+          id: r.supplierId as number,
+          name: r.supplierName as string,
+        },
+        profiles: r.profiles as any[],
+      })),
+      meta: {
+        total,
+        page,
+        limit,
+        totalPages: Math.ceil(total / limit),
+        hasNext: page * limit < total,
+        hasPrev: page > 1,
+      },
+    };
+  }
+
+  /**
+   * Cuentas ACTIVAS de una plataforma con sus perfiles (solo id/número/estado): lo mínimo que necesitan
+   * los modales "Reemplazar cuenta" y "Transferir venta" para elegir destino. Una sola consulta.
+   */
+  async targets(companyId: number, platformId: number) {
+    const rows = await this.prisma.$queryRaw<any[]>`
+      SELECT a.id, a.email, a.status::text AS status, a.platform_id AS "platformId",
+             a.cutoff_date AS "cutoffDate", pl.name AS "platformName",
+             COALESCE(json_agg(json_build_object('id', p.id, 'profileNo', p.profile_no, 'status', p.status::text)
+                               ORDER BY p.profile_no) FILTER (WHERE p.id IS NOT NULL), '[]'::json) AS profiles
+        FROM streaming_accounts a
+        JOIN streaming_platforms pl ON pl.id = a.platform_id
+        LEFT JOIN account_profiles p ON p.account_id = a.id
+       WHERE a.company_id = ${companyId} AND a.platform_id = ${platformId} AND a.status = 'ACTIVE'
+       GROUP BY a.id, pl.name
+       ORDER BY a.email`;
+    return rows.map((r) => ({
+      id: r.id as number,
+      email: r.email as string,
+      status: r.status as StreamingAccountStatus,
+      platformId: r.platformId as number,
+      cutoffDate: r.cutoffDate as Date,
+      platform: { id: r.platformId as number, name: r.platformName as string },
+      profiles: r.profiles as any[],
+    }));
   }
 
   async findOne(id: number, companyId: number) {

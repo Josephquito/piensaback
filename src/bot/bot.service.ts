@@ -1,12 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import axios from 'axios';
 
-export type CampaignBatchContact = {
-  campaignContactId: number;
-  phone: string;
-  name: string;
-};
-
 @Injectable()
 export class BotService {
   private readonly botUrl = process.env.BOT_URL;
@@ -47,20 +41,6 @@ export class BotService {
       `${this.botUrl}/agent/disable`,
       {},
       { headers: this.headers, timeout: 5000 },
-    );
-    return data;
-  }
-
-  async sendCampaignBatch(payload: {
-    campaignId: number;
-    contacts: CampaignBatchContact[];
-    message: string;
-    imageUrl?: string;
-  }): Promise<{ queued: number }> {
-    const { data } = await axios.post(
-      `${this.botUrl}/campaigns/send`,
-      payload,
-      { headers: this.headers, timeout: 10000 },
     );
     return data;
   }

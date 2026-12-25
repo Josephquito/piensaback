@@ -25,11 +25,13 @@ import { StreamingAccountCostCorrectionService } from './streaming-account-cost-
 import { StreamingAccountDeletionService } from './streaming-account-deletion.service';
 import { StreamingSaleRefundService } from '../streaming-sales/streaming-sale-refund.service';
 import { CreateStreamingAccountDto } from './dto/create-streaming-account.dto';
+import { AccountQueryDto } from './dto/account-query.dto';
+import { GraveyardQueryDto } from './dto/graveyard-query.dto';
+import { StreamingAccountGraveyardService } from './streaming-account-graveyard.service';
 import { UpdateStreamingAccountDto } from './dto/update-streaming-account.dto';
 import { RenewAccountDto } from './dto/renew-account.dto';
+import { CorrectRenewalDto } from './dto/correct-renewal.dto';
 import { ReplaceCredentialsDto } from './dto/replace-credentials.dto';
-import { ReplacePaidDto } from './dto/replace-paid.dto';
-import { ReplaceFromInventoryDto } from './dto/replace-from-inventory.dto';
 import { CorrectCostDto } from './dto/correct-cost.dto';
 import type { RequestWithUser } from '../common/types/request-with-user.type';
 import { StreamingAccountSchedulerService } from './streaming-account-scheduler.service';
@@ -50,6 +52,7 @@ export class StreamingAccountsController {
     private readonly refundService: StreamingSaleRefundService,
     private readonly accountScheduler: StreamingAccountSchedulerService,
     private readonly transferService: StreamingSaleTransferService,
+    private readonly graveyardService: StreamingAccountGraveyardService,
   ) {}
 
   // Endpoint nuevo:
@@ -83,6 +86,37 @@ export class StreamingAccountsController {
     );
   }
 
+  /**
+   * Lista PAGINADA para la tabla de cuentas: búsqueda, orden (por defecto fecha de corte ascendente),
+   * filtros y alertas calculadas en el servidor. La lista completa vieja sigue en `GET /streaming-accounts`.
+   */
+  @Get('page')
+  @RequirePermissions('STREAMING_ACCOUNTS:READ')
+  findPage(
+    @Query() query: AccountQueryDto,
+    @Req() req: RequestWithUser,
+    @UserToday() today: Date,
+  ) {
+    return this.service.findPage(req.companyId!, query, today);
+  }
+
+  /** Cementerio: cuentas eliminadas con filtros (plataforma, proveedor, correo, fechas). Va antes de `:id`. */
+  @Get('graveyard')
+  @RequirePermissions('STREAMING_ACCOUNTS:READ')
+  graveyard(@Query() query: GraveyardQueryDto, @Req() req: RequestWithUser) {
+    return this.graveyardService.list(req.companyId!, query);
+  }
+
+  /** Cuentas activas de una plataforma (id, email, perfiles) para elegir destino en reemplazos/transferencias. */
+  @Get('targets')
+  @RequirePermissions('STREAMING_ACCOUNTS:READ')
+  targets(
+    @Query('platformId', ParseIntPipe) platformId: number,
+    @Req() req: RequestWithUser,
+  ) {
+    return this.service.targets(req.companyId!, platformId);
+  }
+
   @Get('profiles/all')
   @RequirePermissions('STREAMING_ACCOUNTS:READ')
   findAllProfiles(@Req() req: RequestWithUser) {
@@ -95,6 +129,27 @@ export class StreamingAccountsController {
     return this.service.findOne(id, req.companyId!);
   }
 
+  /** Historial de veces que esta cuenta eliminada se volvió a comprar (antes/después de cada reactivación). */
+  @Get(':id/reactivations')
+  @RequirePermissions('STREAMING_ACCOUNTS:READ')
+  reactivations(
+    @Param('id', ParseIntPipe) id: number,
+    @Req() req: RequestWithUser,
+  ) {
+    return this.service.reactivations(id, req.companyId!);
+  }
+
+  /** Compra inicial + renovaciones de la cuenta (trazabilidad), de la más reciente a la más antigua. */
+  @Get(':id/purchases')
+  @RequirePermissions('STREAMING_ACCOUNTS:READ')
+  purchases(
+    @Param('id', ParseIntPipe) id: number,
+    @Req() req: RequestWithUser,
+    @UserToday() today: Date,
+  ) {
+    return this.renewalService.purchases(id, req.companyId!, today);
+  }
+
   @Post()
   @RequirePermissions('STREAMING_ACCOUNTS:CREATE')
   create(
@@ -102,7 +157,7 @@ export class StreamingAccountsController {
     @Req() req: RequestWithUser,
     @UserToday() today: Date,
   ) {
-    return this.service.create(dto, req.companyId!, today);
+    return this.service.create(dto, req.companyId!, today, req.user.id);
   }
 
   @Patch(':id')
@@ -126,6 +181,35 @@ export class StreamingAccountsController {
     return this.deletionService.remove(id, req.companyId!, today);
   }
 
+  @Patch(':id/renewals/:renewalId')
+  @RequirePermissions('STREAMING_ACCOUNTS:UPDATE')
+  correctRenewal(
+    @Param('id', ParseIntPipe) id: number,
+    @Param('renewalId', ParseIntPipe) renewalId: number,
+    @Body() dto: CorrectRenewalDto,
+    @Req() req: RequestWithUser,
+    @UserToday() today: Date,
+  ) {
+    return this.renewalService.correct(
+      id,
+      renewalId,
+      dto,
+      req.companyId!,
+      today,
+    );
+  }
+
+  @Delete(':id/renewals/:renewalId')
+  @RequirePermissions('STREAMING_ACCOUNTS:UPDATE')
+  undoRenewal(
+    @Param('id', ParseIntPipe) id: number,
+    @Param('renewalId', ParseIntPipe) renewalId: number,
+    @Req() req: RequestWithUser,
+    @UserToday() today: Date,
+  ) {
+    return this.renewalService.undo(id, renewalId, req.companyId!, today);
+  }
+
   @Post(':id/renew')
   @RequirePermissions('STREAMING_ACCOUNTS:UPDATE')
   renew(
@@ -134,7 +218,13 @@ export class StreamingAccountsController {
     @Req() req: RequestWithUser,
     @UserToday() today: Date,
   ) {
-    return this.renewalService.renew(id, dto, req.companyId!, today);
+    return this.renewalService.renew(
+      id,
+      dto,
+      req.companyId!,
+      today,
+      req.user?.id,
+    );
   }
 
   @Post(':id/correct-cost')
@@ -162,38 +252,13 @@ export class StreamingAccountsController {
     );
   }
 
-  @Post(':id/replace/paid')
-  @RequirePermissions('STREAMING_ACCOUNTS:UPDATE')
-  replacePaid(
+  @Get(':id/credential-changes')
+  @RequirePermissions('STREAMING_ACCOUNTS:READ')
+  credentialChanges(
     @Param('id', ParseIntPipe) id: number,
-    @Body() dto: ReplacePaidDto,
     @Req() req: RequestWithUser,
-    @UserToday() today: Date,
   ) {
-    return this.replacementService.replacePaid(
-      id,
-      dto,
-      req.companyId!,
-      today,
-      req.user.id,
-    );
-  }
-
-  @Post(':id/replace/inventory')
-  @RequirePermissions('STREAMING_ACCOUNTS:UPDATE')
-  replaceFromInventory(
-    @Param('id', ParseIntPipe) id: number,
-    @Body() dto: ReplaceFromInventoryDto,
-    @Req() req: RequestWithUser,
-    @UserToday() today: Date,
-  ) {
-    return this.replacementService.replaceFromInventory(
-      id,
-      dto,
-      req.companyId!,
-      today,
-      req.user.id,
-    );
+    return this.replacementService.credentialChanges(id, req.companyId!);
   }
 
   @Post(':id/add-profile')

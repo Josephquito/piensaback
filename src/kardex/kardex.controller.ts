@@ -18,7 +18,9 @@ import type { RequestWithUser } from '../common/types/request-with-user.type';
 @Controller('kardex')
 @UseGuards(JwtAuthGuard, PermissionsGuard, CompanyScopeGuard)
 export class KardexController {
-  constructor(private readonly kardexService: KardexService) {}
+  constructor(
+    private readonly kardexService: KardexService,
+  ) {}
 
   // Stock actual por plataforma
   @Get('items')

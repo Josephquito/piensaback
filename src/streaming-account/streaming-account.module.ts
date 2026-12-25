@@ -12,6 +12,7 @@ import { StreamingAccountDeletionService } from './streaming-account-deletion.se
 import { StreamingAccountSchedulerService } from './streaming-account-scheduler.service';
 import { StreamingSalesModule } from '../streaming-sales/streaming-sales.module';
 import { StreamingAccountUpdateService } from './streaming-account-update.service';
+import { StreamingAccountGraveyardService } from './streaming-account-graveyard.service';
 import { StreamingAccountProfilesService } from './streaming-account-profiles.service';
 import { StreamingSaleTransferService } from '../streaming-sales/streaming-sale-transfer.service';
 
@@ -27,6 +28,7 @@ import { StreamingSaleTransferService } from '../streaming-sales/streaming-sale-
     StreamingAccountSchedulerService,
     StreamingAccountUpdateService,
     StreamingAccountProfilesService,
+    StreamingAccountGraveyardService,
     StreamingSaleTransferService,
   ],
   exports: [StreamingAccountsService],

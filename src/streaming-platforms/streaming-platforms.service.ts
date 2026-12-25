@@ -9,91 +9,99 @@ import { PrismaService } from '../../prisma/prisma.service';
 import type { CurrentUserJwt } from '../common/types/current-user-jwt.type';
 import { CreateStreamingPlatformDto } from './dto/create-streaming-platform.dto';
 import { UpdateStreamingPlatformDto } from './dto/update-streaming-platform.dto';
+import { normalizePlatformName } from './platform-name.util';
 
-const PLATFORM_SELECT = {
-  id: true,
-  name: true,
-  active: true,
-  createdAt: true,
-  updatedAt: true,
-} as const;
+/**
+ * CRUD de plataformas. Una sola sentencia SQL por operación (ver docs/06-rendimiento.md):
+ * cada viaje a la base cuesta ~150 ms y el ORM hacía 2-4 por operación.
+ * Todo valor del usuario va como parámetro.
+ */
+
+/** Columnas de la plataforma (alias camelCase, igual que antes). */
+const COLS = Prisma.sql`p.id, p.name, p.active, p.created_at AS "createdAt", p.updated_at AS "updatedAt"`;
+
+/** ¿El error de Prisma ($queryRaw) es esta violación de Postgres? 23505 = único, 23503 = llave foránea. */
+const pgCode = (e: any): string | undefined => e?.meta?.code ?? e?.code;
+
+const DUPLICADA = 'Ya existe una plataforma con ese nombre en esta empresa.';
+
+type Fila = {
+  id: number;
+  name: string;
+  active: boolean;
+  createdAt: Date;
+  updatedAt: Date;
+};
 
 @Injectable()
 export class StreamingPlatformsService {
   constructor(private readonly prisma: PrismaService) {}
 
-  // =========================
-  // Helpers
-  // =========================
   private assertNotEmployee(actor: CurrentUserJwt) {
     if (actor.role === BaseRole.EMPLOYEE) {
       throw new ForbiddenException('EMPLOYEE no puede gestionar plataformas.');
     }
   }
 
-  private async findAndAssert(id: number, companyId: number) {
-    const platform = await this.prisma.streamingPlatform.findFirst({
-      where: { id, companyId },
-    });
-    if (!platform) throw new NotFoundException('Plataforma no encontrada.');
-    return platform;
-  }
-
-  // =========================
-  // CRUD
-  // =========================
+  /**
+   * Lista de plataformas con cuántas cuentas VIGENTES tiene cada una (las eliminadas
+   * —`DELETED`— ya no cuentan). 1 viaje.
+   */
   async findAll(companyId: number) {
-    return this.prisma.streamingPlatform.findMany({
-      where: { companyId },
-      select: {
-        ...PLATFORM_SELECT,
-        _count: { select: { accounts: true } },
-      },
-      orderBy: { name: 'asc' },
-    });
+    const rows = await this.prisma.$queryRaw<(Fila & { accounts: number })[]>`
+      SELECT ${COLS},
+             (SELECT COUNT(*) FROM streaming_accounts a
+               WHERE a.platform_id = p.id AND a.status <> 'DELETED')::int AS accounts
+        FROM streaming_platforms p
+       WHERE p.company_id = ${companyId}
+       ORDER BY p.name ASC`;
+    return rows.map(({ accounts, ...p }) => ({ ...p, _count: { accounts } }));
   }
 
+  /** Detalle con conteo de cuentas vigentes y de ventas históricas. 1 viaje. */
   async findOne(id: number, companyId: number) {
-    const platform = await this.prisma.streamingPlatform.findFirst({
-      where: { id, companyId },
-      select: {
-        ...PLATFORM_SELECT,
-        _count: { select: { accounts: true, streamingSales: true } },
-      },
-    });
-    if (!platform) throw new NotFoundException('Plataforma no encontrada.');
-    return platform;
+    const rows = await this.prisma.$queryRaw<
+      (Fila & { accounts: number; sales: number })[]
+    >`
+      SELECT ${COLS},
+             (SELECT COUNT(*) FROM streaming_accounts a
+               WHERE a.platform_id = p.id AND a.status <> 'DELETED')::int AS accounts,
+             (SELECT COUNT(*) FROM streaming_sales s WHERE s.platform_id = p.id)::int AS sales
+        FROM streaming_platforms p
+       WHERE p.id = ${id} AND p.company_id = ${companyId}`;
+    const r = rows[0];
+    if (!r) throw new NotFoundException('Plataforma no encontrada.');
+    const { accounts, sales, ...p } = r;
+    return { ...p, _count: { accounts, streamingSales: sales } };
   }
 
+  /** Crea la plataforma: `INSERT … RETURNING`, 1 viaje. */
   async create(
     dto: CreateStreamingPlatformDto,
     companyId: number,
     actor: CurrentUserJwt,
   ) {
     this.assertNotEmployee(actor);
+    // Se vuelve a normalizar por si el DTO llegó sin transformar
+    const name = normalizePlatformName(dto.name);
+    if (name.length < 2)
+      throw new BadRequestException(
+        'El nombre debe tener al menos 2 caracteres.',
+      );
 
     try {
-      return await this.prisma.streamingPlatform.create({
-        data: {
-          companyId,
-          name: dto.name
-            .trim()
-            .toLowerCase()
-            .replace(/\b\w/g, (c) => c.toUpperCase()),
-          active: dto.active ?? true,
-        },
-        select: PLATFORM_SELECT,
-      });
+      const rows = await this.prisma.$queryRaw<Fila[]>`
+        INSERT INTO streaming_platforms AS p (company_id, name, active, updated_at)
+        VALUES (${companyId}, ${name}, ${dto.active ?? true}, now())
+        RETURNING ${COLS}`;
+      return rows[0];
     } catch (e: any) {
-      if (e?.code === 'P2002') {
-        throw new BadRequestException(
-          'Ya existe una plataforma con ese nombre en esta empresa.',
-        );
-      }
+      if (pgCode(e) === '23505') throw new BadRequestException(DUPLICADA);
       throw e;
     }
   }
 
+  /** Edita nombre y/o estado: `UPDATE … WHERE id AND company_id RETURNING`, 1 viaje (0 filas = 404). */
   async update(
     id: number,
     dto: UpdateStreamingPlatformDto,
@@ -101,54 +109,53 @@ export class StreamingPlatformsService {
     actor: CurrentUserJwt,
   ) {
     this.assertNotEmployee(actor);
-    await this.findAndAssert(id, companyId);
 
-    const hasChanges = dto.name !== undefined || dto.active !== undefined;
-
-    if (!hasChanges) {
+    if (dto.name === undefined && dto.active === undefined) {
       throw new BadRequestException('No hay campos para actualizar.');
     }
+    const name =
+      dto.name !== undefined ? normalizePlatformName(dto.name) : null;
+    if (name !== null && name.length < 2)
+      throw new BadRequestException(
+        'El nombre debe tener al menos 2 caracteres.',
+      );
+    const active = dto.active ?? null;
 
     try {
-      return await this.prisma.streamingPlatform.update({
-        where: { id },
-        data: {
-          ...(dto.name !== undefined
-            ? {
-                name: dto.name
-                  .trim()
-                  .toLowerCase()
-                  .replace(/\b\w/g, (c) => c.toUpperCase()),
-              }
-            : {}),
-          ...(dto.active !== undefined ? { active: dto.active } : {}),
-        },
-        select: PLATFORM_SELECT,
-      });
+      const rows = await this.prisma.$queryRaw<Fila[]>`
+        UPDATE streaming_platforms p
+           SET name = COALESCE(${name}::text, p.name),
+               active = COALESCE(${active}::boolean, p.active),
+               updated_at = now()
+         WHERE p.id = ${id} AND p.company_id = ${companyId}
+        RETURNING ${COLS}`;
+      if (!rows[0]) throw new NotFoundException('Plataforma no encontrada.');
+      return rows[0];
     } catch (e: any) {
-      if (e?.code === 'P2002') {
-        throw new BadRequestException(
-          'Ya existe una plataforma con ese nombre en esta empresa.',
-        );
-      }
+      if (pgCode(e) === '23505') throw new BadRequestException(DUPLICADA);
       throw e;
     }
   }
 
+  /**
+   * Elimina la plataforma (`DELETE … RETURNING`, 1 viaje). La base lo impide si ya tiene
+   * cuentas (aunque estén eliminadas), ventas o inventario (kardex): en ese caso se
+   * recomienda desactivarla. Sus etiquetas de perfil se borran con ella (cascada).
+   */
   async remove(id: number, companyId: number, actor: CurrentUserJwt) {
     this.assertNotEmployee(actor);
-    await this.findAndAssert(id, companyId);
-
     try {
-      await this.prisma.streamingPlatform.delete({ where: { id } });
+      const rows = await this.prisma.$queryRaw<{ id: number }[]>`
+        DELETE FROM streaming_platforms
+         WHERE id = ${id} AND company_id = ${companyId}
+        RETURNING id`;
+      if (!rows[0]) throw new NotFoundException('Plataforma no encontrada.');
       return { ok: true, deletedId: id };
     } catch (e: any) {
-      if (e instanceof Prisma.PrismaClientKnownRequestError) {
-        if (e.code === 'P2003') {
-          throw new BadRequestException(
-            'No se puede eliminar: la plataforma tiene cuentas o ventas asociadas.',
-          );
-        }
+      if (pgCode(e) === '23503') {
+        throw new BadRequestException(
+          'No se puede eliminar: la plataforma ya tiene cuentas, ventas o inventario registrados. Desactívala en su lugar.',
+        );
       }
       throw e;
     }

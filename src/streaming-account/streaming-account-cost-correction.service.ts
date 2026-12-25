@@ -41,8 +41,6 @@ export class StreamingAccountCostCorrectionService {
     // igual se actualiza el totalCost y el balance del proveedor
     const dailyCostChanged = !newDailyCost.equals(oldDailyCost);
 
-    const costDelta = newTotalCost.sub(oldTotalCost);
-
     // Traer ventas fuera de la tx para no alargarla innecesariamente
     const sales = await this.prisma.streamingSale.findMany({
       where: {
@@ -86,15 +84,7 @@ export class StreamingAccountCostCorrectionService {
         );
       }
 
-      // 3) Balance proveedor — ajusta solo la diferencia
-      // costDelta positivo = costo subió = proveedor debe más = decrement
-      // costDelta negativo = costo bajó = proveedor debe menos = increment (decrement negativo)
-      await tx.supplier.update({
-        where: { id: account.supplierId },
-        data: { balance: { decrement: costDelta } },
-      });
-
-      // 4) Actualizar totalCost en la cuenta
+      // 3) Actualizar totalCost en la cuenta
       await tx.streamingAccount.update({
         where: { id: account.id },
         data: { totalCost: newTotalCost },
