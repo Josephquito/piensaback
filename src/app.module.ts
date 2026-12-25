@@ -24,11 +24,9 @@ import { StreamingSalesModule } from './streaming-sales/streaming-sales.module';
 import { ReportsModule } from './reports/reports.module';
 import { ScheduleModule } from '@nestjs/schedule';
 import { StreamingLabelsModule } from './streaming-labels/streaming-labels.module';
-import { StreamingImportModule } from './streaming-import/streaming-import.module';
 import { GoogleModule } from './google/google-auth.module';
 import { BotModule } from './bot/bot.module';
 import { EventEmitterModule } from '@nestjs/event-emitter';
-import { CampaignsModule } from './campaigns/campaigns.module';
 
 @Module({
   imports: [
@@ -49,11 +47,8 @@ import { CampaignsModule } from './campaigns/campaigns.module';
     StreamingSalesModule,
     ReportsModule,
     StreamingLabelsModule,
-
-    StreamingImportModule,
     GoogleModule,
     BotModule,
-    CampaignsModule,
   ],
   controllers: [AppController],
   providers: [

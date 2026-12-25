@@ -7,6 +7,7 @@ import {
   ParseIntPipe,
   Patch,
   Post,
+  Query,
   Req,
   UseGuards,
 } from '@nestjs/common';
@@ -17,7 +18,7 @@ import { RequirePermissions } from '../common/decorators/require-permissions.dec
 import { SuppliersService } from './suppliers.service';
 import { CreateSupplierDto } from './dto/create-supplier.dto';
 import { UpdateSupplierDto } from './dto/update-supplier.dto';
-import { AdjustBalanceDto } from './dto/adjust-balance.dto';
+import { SupplierQueryDto } from './dto/supplier-query.dto';
 import type { RequestWithUser } from '../common/types/request-with-user.type';
 
 @Controller('suppliers')
@@ -27,8 +28,15 @@ export class SuppliersController {
 
   @Get()
   @RequirePermissions('SUPPLIERS:READ')
-  findAll(@Req() req: RequestWithUser) {
-    return this.suppliersService.findAll(req.companyId!);
+  findAll(@Query() query: SupplierQueryDto, @Req() req: RequestWithUser) {
+    return this.suppliersService.findAll(req.companyId!, query);
+  }
+
+  /** Lista liviana para los selectores (crear/editar cuenta). Va ANTES de ':id'. */
+  @Get('options')
+  @RequirePermissions('SUPPLIERS:READ')
+  options(@Req() req: RequestWithUser) {
+    return this.suppliersService.options(req.companyId!);
   }
 
   @Get(':id')
@@ -57,16 +65,6 @@ export class SuppliersController {
   @RequirePermissions('SUPPLIERS:DELETE')
   remove(@Param('id', ParseIntPipe) id: number, @Req() req: RequestWithUser) {
     return this.suppliersService.remove(id, req.companyId!);
-  }
-
-  @Post(':id/balance')
-  @RequirePermissions('SUPPLIERS:UPDATE')
-  adjustBalance(
-    @Param('id', ParseIntPipe) id: number,
-    @Body() dto: AdjustBalanceDto,
-    @Req() req: RequestWithUser,
-  ) {
-    return this.suppliersService.adjustBalance(id, dto, req.companyId!);
   }
 
   @Get(':id/accounts')
