@@ -389,11 +389,21 @@ export class StreamingSalesService {
           ? 'BLOCKED'
           : 'AVAILABLE';
 
+      // El perfil se libera solo si ninguna OTRA venta abierta lo está usando.
       if (sale.profileId) {
-        await tx.accountProfile.update({
-          where: { id: sale.profileId },
-          data: { status: profileStatus },
+        const otherOpen = await tx.streamingSale.count({
+          where: {
+            profileId: sale.profileId,
+            id: { not: sale.id },
+            status: { in: [SaleStatus.ACTIVE, SaleStatus.PAUSED] },
+          },
         });
+        if (otherOpen === 0) {
+          await tx.accountProfile.update({
+            where: { id: sale.profileId },
+            data: { status: profileStatus },
+          });
+        }
       }
 
       const updatedSale = await tx.streamingSale.update({
@@ -407,7 +417,9 @@ export class StreamingSalesService {
         select: SALE_SELECT,
       });
 
-      if (remaining > 0) {
+      // Los días vuelven al inventario SOLO si la cuenta sigue activa. Si está eliminada, vencida o inactiva
+      // (o ya no existe) esos días no se pueden vender: devolverlos inflaría el stock del kardex.
+      if (remaining > 0 && account?.status === 'ACTIVE') {
         await this.kardex.registerIn(
           {
             companyId,

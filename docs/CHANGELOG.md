@@ -1,3 +1,9 @@
+## 2026-12-28 — Panel de ventas en pausa
+
+- **`GET /streaming-sales/paused`** (`STREAMING_SALES:READ`): ventas PAUSED con su cuenta (también eliminadas), cliente, perfil, días y crédito debidos. Filtros: estado de cuenta, plataforma, búsqueda (cuenta/cliente/contacto), "cliente ya con otra venta activa" (probable reemplazo sin cerrar la pausa). Orden fijo: cuentas eliminadas primero.
+- **`POST /streaming-sales/:id/empty` arreglado** para estas ventas: solo devuelve días al kardex si la cuenta está ACTIVA (antes inflaba el stock con días de cuentas eliminadas/vencidas), y no libera el perfil si otra venta abierta lo usa.
+- Script `scripts/verificar-ventas-en-pausa.js` (32 checks, solo desarrollo).
+
 ## 2026-12-27 — Pausas vacías (ventas pausadas sin días pendientes)
 - **Causa:** cuando una cuenta y la venta de un perfil vencían el mismo día, el proceso diario marcaba la cuenta como vencida y enseguida **pausaba** todas sus ventas activas, aunque ya no les quedaran días. El proceso de ventas que las vence salta las cuentas no activas, así que quedaban pausadas con 0 días para siempre.
 - **Arreglo:** `pauseAccountSalesAndBlockProfiles` y el proceso diario (`streaming-account-scheduler`) solo pausan ventas con días por delante; las que ya no tienen (corte hoy o pasado) pasan a **EXPIRED**.

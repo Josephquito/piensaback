@@ -19,6 +19,8 @@ import { RequirePermissions } from '../common/decorators/require-permissions.dec
 import { StreamingSalesService } from './streaming-sales.service';
 import { StreamingSalePauseService } from './streaming-sale-pause.service';
 import { StreamingSaleRefundService } from './streaming-sale-refund.service';
+import { StreamingSalePausedService } from './streaming-sale-paused.service';
+import { PausedSalesQueryDto } from './dto/paused-sales-query.dto';
 import { CreateStreamingSaleDto } from './dto/create-streaming-sale.dto';
 import { UpdateStreamingSaleDto } from './dto/update-streaming-sale.dto';
 import { RenewStreamingSaleDto } from './dto/renew-streaming-sale.dto';
@@ -32,6 +34,7 @@ export class StreamingSalesController {
     private readonly service: StreamingSalesService,
     private readonly pauseService: StreamingSalePauseService,
     private readonly refundService: StreamingSaleRefundService,
+    private readonly pausedService: StreamingSalePausedService,
   ) {}
 
   // Listar ventas con filtros opcionales de status y renewalStatus
@@ -48,6 +51,13 @@ export class StreamingSalesController {
       renewalStatus,
       accountId: accountId ? Number(accountId) : undefined,
     });
+  }
+
+  // Panel de ventas en pausa (con la cuenta aunque esté eliminada). Va antes de `:id`.
+  @Get('paused')
+  @RequirePermissions('STREAMING_SALES:READ')
+  paused(@Query() query: PausedSalesQueryDto, @Req() req: RequestWithUser) {
+    return this.pausedService.list(req.companyId!, query);
   }
 
   // Obtener detalle de una venta
