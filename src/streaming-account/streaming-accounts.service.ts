@@ -230,7 +230,9 @@ export class StreamingAccountsService {
           SELECT p.name AS "platformName", s.name AS "supplierName",
                  a.id AS "accountId", a.status::text AS status,
                  COALESCE((SELECT COUNT(*) FROM streaming_sales x
-                            WHERE x.account_id = a.id AND x.status IN ('ACTIVE','PAUSED')), 0)::int AS "openSales",
+                            WHERE x.account_id = a.id
+                              AND ((x.status = 'PAUSED' AND COALESCE(x.paused_days_left, 0) > 0)
+                                OR (x.status = 'ACTIVE' AND x.cutoff_date::date >= ${today}::date))), 0)::int AS "openSales",
                  COALESCE((SELECT COUNT(*) FROM account_profiles pr WHERE pr.account_id = a.id), 0)::int AS "profilesCount",
                  COALESCE((SELECT MAX(pr.profile_no) FROM account_profiles pr WHERE pr.account_id = a.id), 0)::int AS "maxProfileNo"
             FROM (SELECT 1) one
@@ -255,9 +257,14 @@ export class StreamingAccountsService {
             accountId = info.accountId;
             if (info.openSales > 0) {
               throw new BadRequestException(
-                `No se puede reactivar: la cuenta eliminada tiene ${info.openSales} venta(s) vigente(s) sin cerrar.`,
+                `No se puede reactivar: la cuenta eliminada tiene ${info.openSales} venta(s) a las que todavía se les deben días (activas vigentes o pausadas con días pendientes). Pásalas a otra cuenta, reanúdalas o ciérralas antes.`,
               );
             }
+
+            // Lo que quedó abierto de la vida anterior ya no debe nada (pausas vacías): se cierra.
+            await tx.$executeRaw`
+              UPDATE streaming_sales SET status = 'CLOSED', updated_at = now()
+               WHERE account_id = ${accountId} AND status IN ('ACTIVE','PAUSED')`;
 
             // Actualiza la cuenta y deja el historial (lo de antes + lo de ahora), todo en una sentencia.
             // `FOR UPDATE` + `status = 'DELETED'` evitan que dos compras simultáneas la reciclen a la vez.

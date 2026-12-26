@@ -24,18 +24,21 @@ export class StreamingAccountDeletionService {
 
     const now = new Date();
 
-    // Bloquear eliminación si hay ventas vigentes con clientes activos
+    // Bloquear eliminación si a algún cliente todavía se le deben días: venta activa con días por delante
+    // o venta pausada con días pendientes. Una pausa sin días (0) no cuenta: no se le debe nada.
     const activeSales = await this.prisma.streamingSale.count({
       where: {
         accountId: account.id,
-        status: { in: [SaleStatus.ACTIVE, SaleStatus.PAUSED] },
-        cutoffDate: { gte: now },
+        OR: [
+          { status: SaleStatus.ACTIVE, cutoffDate: { gte: now } },
+          { status: SaleStatus.PAUSED, pausedDaysLeft: { gt: 0 } },
+        ],
       },
     });
 
     if (activeSales > 0)
       throw new BadRequestException(
-        `No se puede eliminar: hay ${activeSales} perfiles con ventas vigentes.`,
+        `No se puede eliminar: hay ${activeSales} ventas a las que todavía se les deben días (activas vigentes o pausadas con días pendientes). Pásalas a otra cuenta, reanúdalas o ciérralas antes.`,
       );
 
     const daysLeft = this.accounts.daysRemainingByDate(
@@ -50,8 +53,17 @@ export class StreamingAccountDeletionService {
       const expiredSales = await tx.streamingSale.findMany({
         where: {
           accountId: account.id,
-          status: { in: [SaleStatus.ACTIVE, SaleStatus.EXPIRED] },
-          cutoffDate: { lt: now },
+          OR: [
+            {
+              status: { in: [SaleStatus.ACTIVE, SaleStatus.EXPIRED] },
+              cutoffDate: { lt: now },
+            },
+            // pausas vacías (sin días pendientes): se cierran igual
+            {
+              status: SaleStatus.PAUSED,
+              OR: [{ pausedDaysLeft: null }, { pausedDaysLeft: { lte: 0 } }],
+            },
+          ],
         },
         select: { id: true, profileId: true },
       });

@@ -1,3 +1,11 @@
+## 2026-12-27 — Pausas vacías (ventas pausadas sin días pendientes)
+- **Causa:** cuando una cuenta y la venta de un perfil vencían el mismo día, el proceso diario marcaba la cuenta como vencida y enseguida **pausaba** todas sus ventas activas, aunque ya no les quedaran días. El proceso de ventas que las vence salta las cuentas no activas, así que quedaban pausadas con 0 días para siempre.
+- **Arreglo:** `pauseAccountSalesAndBlockProfiles` y el proceso diario (`streaming-account-scheduler`) solo pausan ventas con días por delante; las que ya no tienen (corte hoy o pasado) pasan a **EXPIRED**.
+- **Eliminar cuenta:** solo se bloquea si a algún cliente todavía se le deben días (venta activa vigente o pausada con `paused_days_left > 0`); las pausas vacías se cierran al eliminar. Antes una pausa real con corte ya pasado no bloqueaba y la cuenta se eliminaba dejando deuda colgada.
+- **Reactivar (volver a registrar una cuenta eliminada):** solo se rechaza por ventas a las que todavía se les deben días; lo que quedó abierto sin deber nada se cierra. Mensaje nuevo con las opciones (pasar a otra cuenta, reanudar o cerrar).
+- **Datos:** `scripts/limpiar-pausas-vacias.js` (simulación por defecto, protegido contra producción). En la copia de producción: 317 ventas (77 en cuentas activas, 215 en eliminadas, 25 en vencidas); 85 cuentas eliminadas quedan reactivables; 119 siguen bloqueadas por pausas con días pendientes reales.
+- Pruebas: `verificar-pausas-vacias.js` 16/16.
+
 ## 2026-12-26 — Migración del kardex al modelo de lotes (ensayada en copia de producción)
 - `scripts/migrar-kardex-a-lotes.js` (simulación por defecto, `--apply`, protegido contra producción) y `scripts/verificar-migracion-kardex.js` (solo lectura). Runbook en `docs/MIGRACION-PRODUCCION.md`.
 - Ensayo en copia de producción (empresa 2): 224 cuentas / 621 renovaciones recuperadas, 14.169 movimientos archivados, stock 82.578 → 22.988 perfil-días, 163 entradas de apertura. 20/20 comprobaciones de integridad; pruebas de operaciones sin fallos.

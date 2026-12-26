@@ -166,7 +166,7 @@ const fila = async (id) => (await prisma.$queryRawUnsafe(`select to_char(purchas
   const pr = (await perfiles(v0.id)); const [perf] = await prisma.$queryRawUnsafe(`select id from account_profiles where account_id=$1 order by profile_no limit 1`, v0.id);
   const venta = await prisma.streamingSale.create({ data: { companyId: company, platformId: PLAT, accountId: v0.id, profileId: perf.id, customerId: customer.id, accountEmailSnapshot: v0.email, profileNoSnapshot: 1, salePrice: '5', saleDate: HOY, daysAssigned: 30, cutoffDate: addDays(HOY, 30), costAtSale: '1', dailyCost: '0.03', status: 'ACTIVE' } });
   await prisma.$executeRawUnsafe(`update streaming_accounts set status='DELETED' where id=$1`, v0.id);
-  await rechaza('eliminada con venta ACTIVE → 400, no se recicla', () => svc.create(base({ email: 'zz-verif-conventa@x.com' }), company, HOY), 400, 'venta(s) vigente');
+  await rechaza('eliminada con venta ACTIVE → 400, no se recicla', () => svc.create(base({ email: 'zz-verif-conventa@x.com' }), company, HOY), 400, 'se les deben días');
   t('la cuenta sigue DELETED y sin historial', (await fila(v0.id)).s === 'DELETED' && (await svc.reactivations(v0.id, company)).length === 0);
   await prisma.streamingSale.update({ where: { id: venta.id }, data: { status: 'CLOSED' } });
   const v1 = await svc.create(base({ email: 'zz-verif-conventa@x.com', profilesTotal: 2 }), company, HOY);

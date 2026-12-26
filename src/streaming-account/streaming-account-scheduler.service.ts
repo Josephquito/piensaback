@@ -59,15 +59,21 @@ export class StreamingAccountSchedulerService {
       },
     });
 
+    // Una venta con días por delante se pausa (se le deben esos días). Si ya no le quedan (su corte es hoy
+    // o ya pasó, p. ej. vence el mismo día que la cuenta) NO se pausa: se vence, porque no se le debe nada.
+    const expiredIds: number[] = [];
+    let paused = 0;
     for (const sale of activeSales) {
       const cutoff = new Date(sale.cutoffDate);
       cutoff.setUTCHours(0, 0, 0, 0);
-      const pausedDaysLeft = Math.max(
-        0,
-        Math.ceil(
-          (cutoff.getTime() - startOfToday.getTime()) / (1000 * 60 * 60 * 24),
-        ),
+      const pausedDaysLeft = Math.ceil(
+        (cutoff.getTime() - startOfToday.getTime()) / (1000 * 60 * 60 * 24),
       );
+
+      if (pausedDaysLeft <= 0) {
+        expiredIds.push(sale.id);
+        continue;
+      }
 
       const salePrice = sale.salePrice.toNumber();
       const daysAssigned = sale.daysAssigned ?? 1;
@@ -85,12 +91,21 @@ export class StreamingAccountSchedulerService {
           creditAmount,
         },
       });
+      paused++;
     }
 
-    if (activeSales.length > 0) {
+    if (expiredIds.length > 0) {
+      await this.prisma.streamingSale.updateMany({
+        where: { id: { in: expiredIds } },
+        data: { status: SaleStatus.EXPIRED },
+      });
       this.logger.log(
-        `${activeSales.length} ventas pausadas por cuenta expirada/inactiva`,
+        `${expiredIds.length} ventas vencidas junto con su cuenta (sin días pendientes)`,
       );
+    }
+
+    if (paused > 0) {
+      this.logger.log(`${paused} ventas pausadas por cuenta expirada/inactiva`);
     }
   }
 

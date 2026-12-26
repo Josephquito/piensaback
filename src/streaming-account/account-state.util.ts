@@ -8,7 +8,9 @@ import { Prisma } from '@prisma/client';
  */
 type Tx = Prisma.TransactionClient;
 
-/** ACTIVA → VENCIDA: ventas ACTIVE → PAUSED (con sus días y crédito) y perfiles libres → BLOCKED. */
+/** ACTIVA → VENCIDA: ventas ACTIVE con días por delante → PAUSED (con sus días y crédito); las que ya no tienen
+ *  días (su corte es hoy o ya pasó) → EXPIRED, no PAUSED: una pausa sin días no le debe nada al cliente.
+ *  Los perfiles libres pasan a BLOCKED. */
 export async function pauseAccountSalesAndBlockProfiles(
   tx: Tx,
   accountId: number,
@@ -18,11 +20,16 @@ export async function pauseAccountSalesAndBlockProfiles(
     WITH paused AS (
       UPDATE streaming_sales s SET
         status = 'PAUSED', paused_at = now(),
-        paused_days_left = GREATEST(0, s.cutoff_date::date - ${todayStr}::date),
+        paused_days_left = s.cutoff_date::date - ${todayStr}::date,
         credit_amount = ROUND(s.sale_price / GREATEST(COALESCE(s.days_assigned, 1), 1)
-                              * GREATEST(0, s.cutoff_date::date - ${todayStr}::date), 4),
+                              * (s.cutoff_date::date - ${todayStr}::date), 4),
         updated_at = now()
-      WHERE s.account_id = ${accountId} AND s.status = 'ACTIVE')
+      WHERE s.account_id = ${accountId} AND s.status = 'ACTIVE'
+        AND s.cutoff_date::date > ${todayStr}::date),
+    expired AS (
+      UPDATE streaming_sales s SET status = 'EXPIRED', updated_at = now()
+      WHERE s.account_id = ${accountId} AND s.status = 'ACTIVE'
+        AND s.cutoff_date::date <= ${todayStr}::date)
     UPDATE account_profiles SET status = 'BLOCKED', updated_at = now()
      WHERE account_id = ${accountId} AND status = 'AVAILABLE'`;
 }
